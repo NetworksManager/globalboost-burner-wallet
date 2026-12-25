@@ -16,9 +16,11 @@ on:
 permissions:
   contents: read
 
+# A newer push replaces a pull request check that is still running, but a
+# deploy that has started is always allowed to finish.
 concurrency:
   group: pages-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:

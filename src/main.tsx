@@ -8,23 +8,38 @@ import { startConnect } from './state/connect';
 import { DEMO_BUILD, setState, toast } from './state/store';
 import { startSync } from './state/sync';
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+/**
+ * The wallet only works on a secure origin: without HTTPS the browser withholds WebCrypto (key storage and signing),
+ * the camera and the service worker. A custom domain can also be reached over plain http, so that visit is sent to
+ * https before anything starts. Local development hosts count as secure and are left alone.
+ */
+const plainHttp = !window.isSecureContext && location.protocol === 'http:';
 
-boot()
-  .then(() => {
-    startSync();
-    startConnect();
-  })
-  .catch((e: Error) => {
-    setState({ phase: 'ready' });
-    toast(`The wallet could not start: ${e.message}`, 'error');
-  });
+if (plainHttp) {
+  location.replace(`https://${location.host}${location.pathname}${location.search}${location.hash}`);
+} else {
+  start();
+}
 
-// Offline app shell. Skipped in the preview build and inside frames.
-if ('serviceWorker' in navigator && !DEMO_BUILD && window.top === window.self && import.meta.env.PROD) {
-  window.addEventListener('load', () => void navigator.serviceWorker.register('./sw.js').catch(() => undefined));
+function start(): void {
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+
+  boot()
+    .then(() => {
+      startSync();
+      startConnect();
+    })
+    .catch((e: Error) => {
+      setState({ phase: 'ready' });
+      toast(`The wallet could not start: ${e.message}`, 'error');
+    });
+
+  // Offline app shell. Skipped in the preview build and inside frames.
+  if ('serviceWorker' in navigator && !DEMO_BUILD && window.top === window.self && import.meta.env.PROD) {
+    window.addEventListener('load', () => void navigator.serviceWorker.register('./sw.js').catch(() => undefined));
+  }
 }

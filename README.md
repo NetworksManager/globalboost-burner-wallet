@@ -59,6 +59,21 @@ non-exportable keys on secure origins.
 
 `npm run build:demo` produces a build that always uses demo data. It is what the hosted preview runs.
 
+### GitHub Pages
+
+`.github/workflows/pages.yml` tests, builds and publishes the wallet on every push to `main`. One-time setup: in the
+repository's **Settings > Pages**, set **Source** to **GitHub Actions**. The site then lives at
+`https://<owner>.github.io/<repository>/`, or at a custom domain set on the same page.
+
+The wallet reads GlobalBoost data from your Ordpool server in the browser, so that server's `CORS_ORIGINS` has to allow
+the address the wallet is served from (the default `*` does).
+
+**Give the wallet its own domain for real use.** Every project site of one GitHub account is served from the same
+origin, `https://<owner>.github.io`, and browser storage belongs to the origin. Another Pages site of the same account
+could therefore read this wallet's stored keys. The `github.io` address is fine for testing; for anything more, set a
+custom domain or subdomain that serves only the wallet. Storage does not follow the wallet to a new address, so back up
+or sweep your burners before you move it.
+
 ## Architecture
 
 Everything is client-side. There is no backend in this repository and none is needed.

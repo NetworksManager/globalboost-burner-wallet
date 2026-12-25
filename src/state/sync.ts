@@ -1,0 +1,84 @@
+/**
+ * Keeps the wallet fresh without a server of its own: polls while the page is
+ * visible, refreshes on focus and when the network returns, listens to
+ * Ordpool GlobalBoost's WebSocket for new blocks, and locks a PIN-protected
+ * wallet after a period without input.
+ */
+import { lock, refresh } from './actions';
+import { getState, setState } from './store';
+
+const POLL_MS = 30_000;
+let started = false;
+let lastInput = Date.now();
+let socket: WebSocket | null = null;
+let socketUrl = '';
+let retry = 0;
+
+function visible(): boolean {
+  return typeof document === 'undefined' || document.visibilityState === 'visible';
+}
+
+function connectBlocks(): void {
+  const s = getState();
+  if (s.settings.demo || !visible() || s.phase !== 'ready') return;
+  const url = s.settings.endpoints.ordpool.replace(/^http/, 'ws').replace(/\/+$/, '') + '/api/v1/ws';
+  if (socket && socketUrl === url && socket.readyState <= 1) return;
+  try {
+    socket?.close();
+    socketUrl = url;
+    const ws = new WebSocket(url);
+    socket = ws;
+    let first = true;
+    ws.onopen = () => {
+      retry = 0;
+    };
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(String(ev.data)) as { type?: string };
+        // The server sends the latest blocks once on connect; only later ones are news.
+        if (msg.type === 'blocks') {
+          if (first) first = false;
+          else void refresh(undefined, ['bsty']);
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    ws.onclose = () => {
+      if (socket === ws) socket = null;
+      retry = Math.min(retry + 1, 6);
+      setTimeout(connectBlocks, 2000 * 2 ** retry);
+    };
+    ws.onerror = () => ws.close();
+  } catch {
+    /* WebSocket blocked: polling still works */
+  }
+}
+
+export function startSync(): void {
+  if (started) return;
+  started = true;
+  const tick = () => {
+    if (visible() && getState().phase === 'ready' && navigator.onLine) void refresh();
+  };
+  setInterval(tick, POLL_MS);
+  document.addEventListener('visibilitychange', () => {
+    if (visible()) {
+      tick();
+      connectBlocks();
+    }
+  });
+  window.addEventListener('online', () => {
+    setState({ online: true });
+    tick();
+  });
+  window.addEventListener('offline', () => setState({ online: false }));
+  for (const ev of ['pointerdown', 'keydown', 'touchstart']) window.addEventListener(ev, () => (lastInput = Date.now()), { passive: true });
+  // Auto-lock.
+  setInterval(() => {
+    const s = getState();
+    if (s.phase === 'ready' && s.hasPin && s.settings.autoLockMin > 0 && Date.now() - lastInput > s.settings.autoLockMin * 60_000) lock();
+  }, 10_000);
+  tick();
+  connectBlocks();
+}

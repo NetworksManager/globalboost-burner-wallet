@@ -1,0 +1,142 @@
+/**
+ * Sweep and burn: send what is left to a cold wallet, then destroy the key.
+ * The burn only unlocks once the burner is empty, or after typing its name.
+ */
+import { useState } from 'react';
+import { Check, Flame, Snowflake } from 'lucide-react';
+import { formatCoin } from '../../core/format';
+import { parseAddress } from '../../core/keys';
+import { CHAIN_IDS, CHAINS, type ChainId } from '../../core/networks';
+import type { TxPlan } from '../../core/tx';
+import { burnBurner, createBurner, feeRateFor, planSweep, sendPlan, updateSettings } from '../../state/actions';
+import { useStore } from '../../state/store';
+import { BurnFx } from '../components/BurnFx';
+import { AddressInput } from '../components/inputs';
+import { TxPreview } from '../components/TxPreview';
+import { Banner, ChainChip, HoldButton, PageHead, Spinner, Switch } from '../components/ui';
+import { useAccount, useChain, useTotals } from '../hooks';
+import { go } from '../router';
+
+function SweepChain({ chain, onSwept }: { chain: ChainId; onSwept: () => void }) {
+  const totals = useTotals(chain);
+  const data = useChain(chain);
+  const cold = useStore((s) => s.settings.cold);
+  const [to, setTo] = useState(cold[chain]);
+  const [withHeld, setWithHeld] = useState(true);
+  const [plan, setPlan] = useState<TxPlan | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const c = CHAINS[chain];
+  const held = data.utxos.filter((u) => u.hold === 'inscription' || u.hold === 'runes' || u.hold === 'small');
+  const waiting = data.utxos.filter((u) => u.hold === 'unconfirmed' || u.hold === 'immature');
+  const nothing = totals.spendable === 0 && held.length === 0;
+  const valid = !!parseAddress(to.trim(), chain);
+
+  const review = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      updateSettings({ cold: { ...cold, [chain]: to.trim() } });
+      setPlan(await planSweep(chain, to, undefined, withHeld && held.length > 0, feeRateFor(chain, 'normal')));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="card stack">
+      <div className="row between">
+        <ChainChip chain={chain} />
+        <span className="num" style={{ fontSize: 'var(--t-lg)' }}>{formatCoin(totals.total)} {c.ticker}</span>
+      </div>
+      {nothing ? (
+        <div className="row tight ok small"><Check size={16} /> Nothing left on {c.name}{waiting.length ? ', apart from coins still confirming' : ''}.</div>
+      ) : (
+        <>
+          <AddressInput chain={chain} value={to} onChange={setTo} label={`Cold wallet (${c.name})`} recents={false} />
+          {held.length > 0 && (
+            <div className="row between">
+              <span className="small">Also move {held.length} inscription coin{held.length === 1 ? '' : 's'}</span>
+              <Switch checked={withHeld} onChange={setWithHeld} label="Also move inscriptions" />
+            </div>
+          )}
+          {error && <Banner kind="bad">{error}</Banner>}
+          <button className="btn block" disabled={!valid || busy} onClick={() => void review()}>{busy ? <Spinner /> : <Snowflake size={17} />} Review sweep</button>
+        </>
+      )}
+      {waiting.length > 0 && <p className="small faint">{waiting.length} coin{waiting.length === 1 ? ' is' : 's are'} still confirming and cannot be swept yet. Wait for the next block before burning.</p>}
+      {plan && <TxPreview plan={plan} title={`Sweep ${c.name}`} onSend={() => sendPlan(plan, { label: 'Swept before burning', kind: 'swept' })} onClose={(sent) => (setPlan(null), sent && onSwept())} />}
+    </section>
+  );
+}
+
+export function Burn() {
+  const account = useAccount();
+  const bsty = useTotals('bsty');
+  const btc = useTotals('btc');
+  const count = useStore((s) => s.accounts.length);
+  const [typed, setTyped] = useState('');
+  const [burning, setBurning] = useState<string | null>(null);
+  const [, bump] = useState(0);
+  if (!account && !burning) {
+    return (
+      <div className="empty" style={{ paddingTop: '16vh' }}>
+        <h1 className="h1">Nothing to burn</h1>
+        <p style={{ margin: '8px 0 20px' }}>There is no burner in this browser.</p>
+        <button className="btn primary" onClick={() => void createBurner().then(() => go('/', true))}><Flame size={18} /> Light a new burner</button>
+      </div>
+    );
+  }
+
+  const left = bsty.total + btc.total;
+  const unlocked = left === 0 || typed.trim().toLowerCase() === account?.name.toLowerCase();
+
+  const burn = async () => {
+    if (!account) return;
+    setBurning(account.name);
+    await burnBurner(account.id);
+  };
+
+  if (burning) {
+    return (
+      <BurnFx name={burning}>
+        <h1 className="h1" style={{ fontSize: 'var(--t-2xl)' }}>{burning} is gone</h1>
+        <p style={{ opacity: 0.8, margin: '12px 0 24px' }}>Its key has been wiped from this browser. Nothing here can sign for it again.</p>
+        <div className="stack tight">
+          <button className="btn primary block" onClick={() => void createBurner().then(() => go('/', true))}><Flame size={18} /> Light a new burner</button>
+          {count > 0 && <button className="btn block" onClick={() => go('/', true)}>Back to my other burners</button>}
+        </div>
+      </BurnFx>
+    );
+  }
+
+  return (
+    <div className="stack">
+      <PageHead title="Sweep and burn" />
+      <p className="muted">Send what is left to a wallet you keep offline, then destroy this burner's key. A burned burner cannot be brought back unless you exported its key first.</p>
+      {CHAIN_IDS.map((c) => <SweepChain key={c} chain={c} onSwept={() => bump((n) => n + 1)} />)}
+
+      <section className="card stack" style={{ borderColor: 'color-mix(in srgb, var(--ember) 45%, transparent)' }}>
+        <h2 className="h2 row tight"><Flame size={20} className="ember" /> Burn {account!.name}</h2>
+        {left > 0 ? (
+          <>
+            <Banner kind="bad">
+              This burner still holds {bsty.total > 0 ? `${formatCoin(bsty.total)} BSTY` : ''}{bsty.total > 0 && btc.total > 0 ? ' and ' : ''}{btc.total > 0 ? `${formatCoin(btc.total)} BTC` : ''}. Burning now loses it for good. Sweep first, or wait for your sweep to confirm.
+            </Banner>
+            <label className="field">
+              <span className="label">To burn anyway, type the burner's name</span>
+              <input className="input" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={account!.name} autoComplete="off" />
+            </label>
+          </>
+        ) : (
+          <p className="small muted">The burner is empty. Burning removes its key, history, sessions and notes from this browser.</p>
+        )}
+        <HoldButton disabled={!unlocked} onConfirm={() => void burn()} ms={1400}>
+          <Flame size={18} /> Hold to burn
+        </HoldButton>
+      </section>
+    </div>
+  );
+}

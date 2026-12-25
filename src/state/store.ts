@@ -1,0 +1,310 @@
+/**
+ * App state: one plain object, a subscribe function and a React hook.
+ * Private keys are never part of this state. They stay in the vault and are
+ * only decrypted for the moment a signature is made (see actions.ts).
+ *
+ * Persisted to localStorage: burner names and public keys, settings, the local
+ * activity log, sessions, sealed notes and a cache of chain data for instant
+ * start. All of it is public or already-encrypted information.
+ */
+import { useSyncExternalStore } from 'react';
+import type { AddressBalance, FeeRates, HistoryItem, InscriptionCard, ProviderStatus } from '../chain/types';
+import { DEFAULT_ENDPOINTS, type ChainId, type Endpoints } from '../core/networks';
+import type { Session } from '../core/sessions';
+import type { Utxo } from '../core/tx';
+
+declare const __DEMO_BUILD__: boolean;
+export const DEMO_BUILD = typeof __DEMO_BUILD__ !== 'undefined' && __DEMO_BUILD__;
+
+export interface Account {
+  id: string;
+  name: string;
+  /** 0-359, colors the burner's coin. */
+  hue: number;
+  /** Compressed public key, hex. */
+  pub: string;
+  createdAt: number;
+}
+
+export interface Settings {
+  theme: 'dark' | 'light' | 'system';
+  /** Hides amounts, addresses and artwork until tapped off. */
+  privacy: boolean;
+  demo: boolean;
+  haptics: boolean;
+  endpoints: Endpoints;
+  /** "Safe to leave": what the owner is comfortable keeping in a browser, per chain, in units. */
+  safeLine: Record<ChainId, number>;
+  /** Cold wallet addresses for sweeping. */
+  cold: Record<ChainId, string>;
+  /** Minutes of inactivity before a PIN-protected wallet locks. 0: never. */
+  autoLockMin: number;
+  feePreset: 'slow' | 'normal' | 'fast';
+  /** Tip buttons, in BSTY units. */
+  tipPresets: number[];
+  /** False until the first-run note has been dismissed. */
+  onboarded: boolean;
+}
+
+export interface ChainData {
+  balances: AddressBalance[];
+  utxos: Utxo[];
+  history: HistoryItem[];
+  inscriptions: InscriptionCard[];
+  fees: FeeRates | null;
+  status: ProviderStatus;
+  /** ms of the last successful refresh. 0: never loaded. */
+  updatedAt: number;
+  error: string | null;
+  loading: boolean;
+}
+
+export type EventKind = 'created' | 'imported' | 'sent' | 'received' | 'ordinal-sent' | 'ordinal-received' | 'note' | 'session' | 'backup' | 'swept' | 'shared' | 'claimed' | 'security';
+
+export interface LocalEvent {
+  id: string;
+  accountId: string;
+  /** Unix seconds. */
+  time: number;
+  kind: EventKind;
+  text: string;
+  chain?: ChainId;
+  txid?: string;
+  amount?: number;
+}
+
+/** A transaction this wallet broadcast that has not confirmed yet. */
+export interface Pending {
+  accountId: string;
+  chain: ChainId;
+  txid: string;
+  time: number;
+  /** Outpoints it spends ("txid:vout"). */
+  spent: string[];
+  /** Outputs that pay back to the burner, spendable right away. */
+  change: Utxo[];
+  item: HistoryItem;
+  /** True once the server reports this transaction, so its balance already includes it. */
+  seen?: boolean;
+}
+
+/** An encrypted note. Only the sealed form is stored; it is opened when shown. */
+export interface Note {
+  id: string;
+  accountId: string;
+  /** Taproot output key of the other burner, hex. */
+  peer: string;
+  direction: 'in' | 'out';
+  via: 'link' | 'payment';
+  /** Link payload (base64url) or payment-note bytes (hex). */
+  sealed: string;
+  time: number;
+  chain?: ChainId;
+  txid?: string;
+  amount?: number;
+  read: boolean;
+}
+
+export interface Recent {
+  chain: ChainId;
+  address: string;
+  label?: string;
+  lastUsed: number;
+}
+
+export interface Toast {
+  id: string;
+  kind: 'info' | 'success' | 'error';
+  text: string;
+}
+
+export interface State {
+  phase: 'loading' | 'welcome' | 'locked' | 'ready';
+  accounts: Account[];
+  activeId: string | null;
+  settings: Settings;
+  data: Record<string, Partial<Record<ChainId, ChainData>>>;
+  events: LocalEvent[];
+  pending: Pending[];
+  sessions: Session[];
+  notes: Note[];
+  recents: Recent[];
+  /** Transactions already checked for payment notes. */
+  scanned: string[];
+  toasts: Toast[];
+  hasPin: boolean;
+  protection: 'device-key' | 'basic';
+  online: boolean;
+  /** True once the browser granted persistent storage. */
+  persisted: boolean;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  theme: 'dark',
+  privacy: false,
+  demo: DEMO_BUILD,
+  haptics: true,
+  endpoints: { ...DEFAULT_ENDPOINTS },
+  safeLine: { bsty: 500_00000000, btc: 50_000 },
+  cold: { bsty: '', btc: '' },
+  autoLockMin: 5,
+  feePreset: 'normal',
+  tipPresets: [1_00000000, 5_00000000, 10_00000000, 25_00000000, 100_00000000],
+  onboarded: false,
+};
+
+export const EMPTY_CHAIN: ChainData = {
+  balances: [],
+  utxos: [],
+  history: [],
+  inscriptions: [],
+  fees: null,
+  status: { ordinalsOk: true },
+  updatedAt: 0,
+  error: null,
+  loading: false,
+};
+
+const STATE_KEY = 'gbb:state';
+const CACHE_KEY = 'gbb:cache';
+
+let state: State = {
+  phase: 'loading',
+  accounts: [],
+  activeId: null,
+  settings: DEFAULT_SETTINGS,
+  data: {},
+  events: [],
+  pending: [],
+  sessions: [],
+  notes: [],
+  recents: [],
+  scanned: [],
+  toasts: [],
+  hasPin: false,
+  protection: 'device-key',
+  online: typeof navigator === 'undefined' ? true : navigator.onLine,
+  persisted: false,
+};
+
+const listeners = new Set<() => void>();
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function getState(): State {
+  return state;
+}
+
+export function setState(patch: Partial<State> | ((s: State) => Partial<State>)): void {
+  const p = typeof patch === 'function' ? patch(state) : patch;
+  state = { ...state, ...p };
+  listeners.forEach((l) => l());
+  if (!saveTimer) saveTimer = setTimeout(save, 250);
+}
+
+function subscribe(l: () => void): () => void {
+  listeners.add(l);
+  return () => listeners.delete(l);
+}
+
+/** Subscribes a component to a slice of the state. Keep selectors cheap and stable. */
+export function useStore<T>(selector: (s: State) => T): T {
+  return useSyncExternalStore(subscribe, () => selector(state));
+}
+
+/** Updates one chain's data for one burner. */
+export function patchChain(accountId: string, chain: ChainId, patch: Partial<ChainData>): void {
+  setState((s) => ({
+    data: { ...s.data, [accountId]: { ...s.data[accountId], [chain]: { ...(s.data[accountId]?.[chain] ?? EMPTY_CHAIN), ...patch } } },
+  }));
+}
+
+export function chainData(s: State, accountId: string | null, chain: ChainId): ChainData {
+  return (accountId && s.data[accountId]?.[chain]) || EMPTY_CHAIN;
+}
+
+export function activeAccount(s: State): Account | null {
+  return s.accounts.find((a) => a.id === s.activeId) ?? null;
+}
+
+/* ---------------- persistence ---------------- */
+
+function ls(): Storage | null {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function save(): void {
+  saveTimer = null;
+  const store = ls();
+  if (!store || state.phase === 'loading') return;
+  const { accounts, activeId, settings, events, pending, sessions, notes, recents, scanned } = state;
+  try {
+    store.setItem(STATE_KEY, JSON.stringify({ accounts, activeId, settings, events: events.slice(0, 300), pending, sessions, notes: notes.slice(0, 500), recents: recents.slice(0, 30), scanned: scanned.slice(-400) }));
+    // The cache is only for a fast first paint; drop transient flags and keep it small.
+    const cache: State['data'] = {};
+    for (const a of accounts) {
+      cache[a.id] = {};
+      for (const c of ['bsty', 'btc'] as ChainId[]) {
+        const d = state.data[a.id]?.[c];
+        if (d) cache[a.id]![c] = { ...d, loading: false, error: null, history: d.history.slice(0, 60), inscriptions: d.inscriptions.slice(0, 200) };
+      }
+    }
+    store.setItem(CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    /* storage full or blocked: the vault is separate, so nothing critical is lost */
+  }
+}
+
+export function flushSave(): void {
+  if (saveTimer) clearTimeout(saveTimer);
+  save();
+}
+
+export function loadPersisted(): void {
+  const store = ls();
+  if (!store) return;
+  try {
+    const raw = store.getItem(STATE_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<State>;
+      state = {
+        ...state,
+        accounts: p.accounts ?? [],
+        activeId: p.activeId ?? null,
+        settings: { ...DEFAULT_SETTINGS, ...p.settings, endpoints: { ...DEFAULT_ENDPOINTS, ...p.settings?.endpoints }, safeLine: { ...DEFAULT_SETTINGS.safeLine, ...p.settings?.safeLine }, cold: { ...DEFAULT_SETTINGS.cold, ...p.settings?.cold } },
+        events: p.events ?? [],
+        pending: p.pending ?? [],
+        sessions: p.sessions ?? [],
+        notes: p.notes ?? [],
+        recents: p.recents ?? [],
+        scanned: p.scanned ?? [],
+      };
+      if (DEMO_BUILD) state.settings.demo = true;
+    }
+    const cache = store.getItem(CACHE_KEY);
+    if (cache && !state.settings.demo) state = { ...state, data: JSON.parse(cache) as State['data'] };
+  } catch {
+    /* start clean */
+  }
+}
+
+/* ---------------- small shared helpers ---------------- */
+
+export function uid(): string {
+  const b = crypto.getRandomValues(new Uint8Array(9));
+  return Array.from(b, (x) => x.toString(36).padStart(2, '0')).join('').slice(0, 14);
+}
+
+export function toast(text: string, kind: Toast['kind'] = 'info'): void {
+  const t: Toast = { id: uid(), kind, text };
+  setState((s) => ({ toasts: [...s.toasts.slice(-2), t] }));
+  setTimeout(() => setState((s) => ({ toasts: s.toasts.filter((x) => x.id !== t.id) })), kind === 'error' ? 6500 : 3600);
+}
+
+export function logEvent(e: Omit<LocalEvent, 'id' | 'time'> & { time?: number }): void {
+  const ev: LocalEvent = { id: uid(), time: Math.floor(Date.now() / 1000), ...e };
+  setState((s) => ({ events: [ev, ...s.events].slice(0, 300) }));
+}

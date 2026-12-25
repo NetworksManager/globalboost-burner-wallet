@@ -1,0 +1,30 @@
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import './styles/app.css';
+import './ui/install';
+import { App } from './App';
+import { boot } from './state/actions';
+import { startConnect } from './state/connect';
+import { DEMO_BUILD, setState, toast } from './state/store';
+import { startSync } from './state/sync';
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+);
+
+boot()
+  .then(() => {
+    startSync();
+    startConnect();
+  })
+  .catch((e: Error) => {
+    setState({ phase: 'ready' });
+    toast(`The wallet could not start: ${e.message}`, 'error');
+  });
+
+// Offline app shell. Skipped in the preview build and inside frames.
+if ('serviceWorker' in navigator && !DEMO_BUILD && window.top === window.self && import.meta.env.PROD) {
+  window.addEventListener('load', () => void navigator.serviceWorker.register('./sw.js').catch(() => undefined));
+}

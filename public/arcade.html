@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Boost Arcade: a Burner Connect example</title>
+    <style>
+      :root { color-scheme: dark; }
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0a0c24; color: #eef0ff; font: 16px/1.5 system-ui, sans-serif; }
+      main { width: min(92vw, 460px); padding: 24px 0; }
+      h1 { font-size: 28px; line-height: 1.1; margin: 0 0 8px; }
+      p { color: #b9bee6; margin: 0 0 16px; }
+      button { font: inherit; font-weight: 650; color: #fff; border: 0; border-radius: 14px; min-height: 48px; padding: 0 18px; cursor: pointer; background: #1a1f55; }
+      button.primary { background: linear-gradient(#ff4a5d, #e0041c); }
+      button:disabled { opacity: .45; cursor: default; }
+      #spin { display: block; width: 180px; height: 180px; margin: 24px auto; border-radius: 50%; font-size: 22px; background: radial-gradient(circle at 35% 30%, #ff6b7a, #e0041c 60%, #7a0010); box-shadow: 0 0 0 10px #003180, 0 18px 40px rgb(0 0 0 / .5); transition: transform .15s; }
+      #spin:active:not(:disabled) { transform: scale(.94); }
+      #log { background: #131741; border: 1px solid rgb(170 182 255 / .2); border-radius: 14px; padding: 12px 14px; min-height: 96px; font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .row { display: flex; gap: 10px; flex-wrap: wrap; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Boost Arcade</h1>
+      <p>
+        A tiny example of Burner Connect. It asks your GlobalBoost Burner for a 15 minute session of up to 1 BSTY,
+        0.1 BSTY per payment, limited to your own address. Each spin then pays 0.1 BSTY from your burner back to
+        itself without asking again, so the only cost is the network fee.
+      </p>
+      <div class="row">
+        <button class="primary" id="connect">Connect my burner</button>
+        <button id="end" disabled>Close wallet tab</button>
+      </div>
+      <button id="spin" disabled>Spin</button>
+      <div id="log">Not connected.</div>
+    </main>
+    <script type="module">
+      import { BurnerConnect } from './sdk/burner-connect.js';
+      const $ = (id) => document.getElementById(id);
+      const log = (line) => ($('log').textContent = line + '\n' + $('log').textContent).slice(0, 2000);
+      // The wallet lives next to this page. Point this at your own deployment.
+      const burner = new BurnerConnect(new URL('./', location.href).href);
+      let me = null;
+
+      $('connect').onclick = async () => {
+        try {
+          log('Opening the wallet…');
+          await burner.open();
+          log('Wallet open. Approve the session there.');
+          // "self" in the allow list means: this session may only pay the burner's own address.
+          const first = await burner.requestSession({ label: 'Boost Arcade', chain: 'bsty', budget: BurnerConnect.coins(1), perPayment: BurnerConnect.coins(0.1), minutes: 15, allow: ['self'] });
+          me = first.address;
+          log(`Session on until ${new Date(first.expiresAt).toLocaleTimeString()}. Paying only ${me.slice(0, 12)}…`);
+          $('spin').disabled = false;
+          $('end').disabled = false;
+        } catch (e) {
+          log('Could not connect: ' + e.message);
+        }
+      };
+
+      $('spin').onclick = async () => {
+        $('spin').disabled = true;
+        try {
+          const { txid } = await burner.pay(me, BurnerConnect.coins(0.1));
+          const s = await burner.status();
+          log(`Paid 0.1 BSTY, no prompt. tx ${txid.slice(0, 12)}…  used ${(s.spent / 1e8).toFixed(4)} of ${(s.budget / 1e8).toFixed(2)} BSTY`);
+        } catch (e) {
+          log('Refused by the wallet: ' + e.message);
+        }
+        $('spin').disabled = false;
+      };
+
+      $('end').onclick = () => {
+        burner.close();
+        $('spin').disabled = true;
+        $('end').disabled = true;
+        log('Wallet tab closed. End the session itself in the wallet under Session keys.');
+      };
+    </script>
+  </body>
+</html>

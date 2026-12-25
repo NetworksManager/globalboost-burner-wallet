@@ -1,0 +1,151 @@
+/*
+ * Design tokens for GlobalBoost Burner.
+ *
+ * Identity: "night forge". Deep indigo-navy surfaces from the GlobalBoost.ai
+ * site, the logo's red as the ember that marks heat and primary actions, a
+ * cold cyan arc for everything safe and cool, and brushed steel on the one
+ * object that matters: the burner's coin. Amber belongs to Bitcoin.
+ *
+ * Type: Bricolage Grotesque (condensed, heavy) for numbers and titles,
+ * Instrument Sans for reading, JetBrains Mono for addresses and keys.
+ * The same families as globalboost.ai and the paper wallet.
+ */
+@font-face {
+  font-family: 'Bricolage Grotesque';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 800;
+  font-stretch: 75% 100%;
+  src: url('../../node_modules/@fontsource-variable/bricolage-grotesque/files/bricolage-grotesque-latin-wdth-normal.woff2') format('woff2-variations');
+}
+@font-face {
+  font-family: 'Instrument Sans';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400 700;
+  src: url('../../node_modules/@fontsource-variable/instrument-sans/files/instrument-sans-latin-wght-normal.woff2') format('woff2-variations');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url('../../node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2-variations');
+}
+
+:root {
+  --font-display: 'Bricolage Grotesque', 'Arial Narrow', system-ui, sans-serif;
+  --font-ui: 'Instrument Sans', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+
+  /* Type scale (minor third from 16px). */
+  --t-xs: 0.75rem;
+  --t-sm: 0.875rem;
+  --t-md: 1rem;
+  --t-lg: 1.25rem;
+  --t-xl: 1.75rem;
+  --t-2xl: 2.5rem;
+  --t-3xl: 3.5rem;
+
+  --r-sm: 8px;
+  --r-md: 14px;
+  --r-lg: 22px;
+  --r-pill: 999px;
+
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+
+  --tap: 48px;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --fast: 140ms;
+
+  /* Brand constants (GlobalBoost logo). */
+  --brand-navy: #003180;
+  --brand-red: #e0041c;
+  --btc: #f7931a;
+}
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0a0c24;
+  --bg-2: #0e1130;
+  --surface: #131741;
+  --surface-2: #1a1f55;
+  --surface-3: #252c70;
+  --line: rgb(170 182 255 / 0.14);
+  --line-strong: rgb(170 182 255 / 0.32);
+  --text: #eef0ff;
+  --text-2: #b9bee6;
+  --text-3: #8f95c6;
+  --ember: #ff3348;
+  --ember-deep: #e0041c;
+  --ember-soft: rgb(255 51 72 / 0.14);
+  --on-ember: #ffffff;
+  --arc: #3fe5ff;
+  --arc-soft: rgb(63 229 255 / 0.12);
+  --blue: #5a8dff;
+  --amber: #ffb547;
+  --amber-soft: rgb(255 181 71 / 0.14);
+  --ok: #4be3a0;
+  --ok-soft: rgb(75 227 160 / 0.12);
+  --warn: #ffc94d;
+  --bad: #ff7a8a;
+  --focus: #ffe066;
+  --steel-hi: #f4f6ff;
+  --steel-mid: #a3acd8;
+  --steel-lo: #343c7a;
+  --scrim: rgb(4 5 18 / 0.74);
+  --shadow: 0 1px 0 rgb(255 255 255 / 0.05) inset, 0 18px 40px rgb(0 0 0 / 0.38);
+  --qr-plate: #ffffff;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --bg: #edf0f8;
+  --bg-2: #e3e7f3;
+  --surface: #ffffff;
+  --surface-2: #f2f4fb;
+  --surface-3: #e2e7f5;
+  --line: rgb(10 22 70 / 0.12);
+  --line-strong: rgb(10 22 70 / 0.3);
+  --text: #0a1238;
+  --text-2: #3a436e;
+  --text-3: #5d6691;
+  --ember: #d4001a;
+  --ember-deep: #b30016;
+  --ember-soft: rgb(212 0 26 / 0.09);
+  --on-ember: #ffffff;
+  --arc: #00779f;
+  --arc-soft: rgb(0 119 159 / 0.1);
+  --blue: #003180;
+  --amber: #a55a00;
+  --amber-soft: rgb(165 90 0 / 0.1);
+  --ok: #0a7a45;
+  --ok-soft: rgb(10 122 69 / 0.1);
+  --warn: #8a5a00;
+  --bad: #b3001b;
+  --focus: #003180;
+  --steel-hi: #ffffff;
+  --steel-mid: #aab3cf;
+  --steel-lo: #6b7598;
+  --scrim: rgb(10 18 56 / 0.5);
+  --shadow: 0 1px 0 rgb(255 255 255 / 0.8) inset, 0 12px 30px rgb(10 18 56 / 0.12);
+  --qr-plate: #ffffff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

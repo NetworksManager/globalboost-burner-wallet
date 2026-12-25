@@ -1,0 +1,49 @@
+/** Hooks that turn stored state into what screens show. */
+import { useMemo } from 'react';
+import { computeHeat, type Heat } from '../core/heat';
+import { addressesFor, hexToBytes, type KeyAddresses } from '../core/keys';
+import { CHAIN_IDS, type ChainId } from '../core/networks';
+import { totalsOf, type Totals } from '../state/actions';
+import { activeAccount, chainData, useStore, type Account, type ChainData } from '../state/store';
+
+export function useAccount(): Account | null {
+  return useStore(activeAccount);
+}
+
+export function useAddresses(chain: ChainId): KeyAddresses | null {
+  const account = useAccount();
+  return useMemo(() => (account ? addressesFor(hexToBytes(account.pub), chain) : null), [account, chain]);
+}
+
+export function useChain(chain: ChainId): ChainData {
+  return useStore((s) => chainData(s, s.activeId, chain));
+}
+
+export function useTotals(chain: ChainId): Totals {
+  const d = useChain(chain);
+  const pending = useStore((s) => s.pending);
+  const id = useStore((s) => s.activeId);
+  return useMemo(() => totalsOf(d, pending, id ?? undefined, chain), [d, pending, id, chain]);
+}
+
+/** Heat of a burner from its on-chain history, its local actions and how far it is over the safe line. */
+export function useHeat(accountId?: string): Heat {
+  const activeId = useStore((s) => s.activeId);
+  const id = accountId ?? activeId;
+  const data = useStore((s) => (id ? s.data[id] : undefined));
+  const events = useStore((s) => s.events);
+  const safe = useStore((s) => s.settings.safeLine);
+  return useMemo(() => {
+    const times: number[] = [];
+    let exposure = 0;
+    for (const c of CHAIN_IDS) {
+      const d = data?.[c];
+      if (!d) continue;
+      for (const h of d.history) times.push(h.time ?? Date.now() / 1000);
+      const total = d.balances.reduce((n, b) => n + b.confirmed + b.pending, 0);
+      exposure = Math.max(exposure, safe[c] > 0 ? total / safe[c] : 0);
+    }
+    for (const e of events) if (e.accountId === id && (e.kind === 'sent' || e.kind === 'ordinal-sent' || e.kind === 'session' || e.kind === 'note')) times.push(e.time);
+    return computeHeat({ eventTimes: times, exposure });
+  }, [data, events, safe, id]);
+}

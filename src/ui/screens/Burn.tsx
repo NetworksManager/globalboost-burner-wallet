@@ -29,7 +29,8 @@ function SweepChain({ chain, onSwept }: { chain: ChainId; onSwept: () => void })
   const c = CHAINS[chain];
   const held = data.utxos.filter((u) => u.hold === 'inscription' || u.hold === 'runes' || u.hold === 'small');
   const waiting = data.utxos.filter((u) => u.hold === 'unconfirmed' || u.hold === 'immature');
-  const nothing = totals.spendable === 0 && held.length === 0;
+  const pledged = data.utxos.filter((u) => u.hold === 'pledged');
+  const nothing = totals.spendable === 0 && held.length === 0 && pledged.length === 0;
   const valid = !!parseAddress(to.trim(), chain);
 
   const review = async () => {
@@ -62,6 +63,7 @@ function SweepChain({ chain, onSwept }: { chain: ChainId; onSwept: () => void })
               <Switch checked={withHeld} onChange={setWithHeld} label="Also move inscriptions" />
             </div>
           )}
+          {pledged.length > 0 && <p className="small muted">This also takes back {pledged.length} pledge{pledged.length === 1 ? '' : 's'} to a pool.</p>}
           {error && <Banner kind="bad">{error}</Banner>}
           <button className="btn block" disabled={!valid || busy} onClick={() => void review()}>{busy ? <Spinner /> : <Snowflake size={17} />} Review sweep</button>
         </>
@@ -77,6 +79,7 @@ export function Burn() {
   const bsty = useTotals('bsty');
   const btc = useTotals('btc');
   const count = useStore((s) => s.accounts.length);
+  const promised = useStore((s) => s.held.filter((h) => h.accountId === s.activeId).length);
   const [typed, setTyped] = useState('');
   const [burning, setBurning] = useState<string | null>(null);
   const [, bump] = useState(0);
@@ -91,7 +94,7 @@ export function Burn() {
   }
 
   const left = bsty.total + btc.total;
-  const unlocked = left === 0 || typed.trim().toLowerCase() === account?.name.toLowerCase();
+  const unlocked = (left === 0 && promised === 0) || typed.trim().toLowerCase() === account?.name.toLowerCase();
 
   const burn = async () => {
     if (!account) return;
@@ -120,11 +123,16 @@ export function Burn() {
 
       <section className="card stack" style={{ borderColor: 'color-mix(in srgb, var(--ember) 45%, transparent)' }}>
         <h2 className="h2 row tight"><Flame size={20} className="ember" /> Burn {account!.name}</h2>
-        {left > 0 ? (
+        {promised > 0 && (
+          <Banner kind="bad">
+            {promised} payment{promised === 1 ? ' is' : 's are'} still waiting for a connection. Anything on its way to this burner would arrive at a key that no longer exists. Go online and let {promised === 1 ? 'it' : 'them'} settle first.
+          </Banner>
+        )}
+        {left > 0 || promised > 0 ? (
           <>
-            <Banner kind="bad">
+            {left > 0 && <Banner kind="bad">
               This burner still holds {bsty.total > 0 ? `${formatCoin(bsty.total)} BSTY` : ''}{bsty.total > 0 && btc.total > 0 ? ' and ' : ''}{btc.total > 0 ? `${formatCoin(btc.total)} BTC` : ''}. Burning now loses it for good. Sweep first, or wait for your sweep to confirm.
-            </Banner>
+            </Banner>}
             <label className="field">
               <span className="label">To burn anyway, type the burner's name</span>
               <input className="input" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={account!.name} autoComplete="off" />

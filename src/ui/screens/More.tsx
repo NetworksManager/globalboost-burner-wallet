@@ -1,5 +1,5 @@
 /** More: everything that is not an everyday action. */
-import { ChevronRight, Command, Flame, Gift, KeyRound, Layers, Settings as Cog, Timer } from 'lucide-react';
+import { ChevronRight, Command, Droplets, Flame, Gift, KeyRound, Layers, ListOrdered, Settings as Cog, Timer } from 'lucide-react';
 import { sessionActive } from '../../core/sessions';
 import { useStore } from '../../state/store';
 import { go } from '../router';
@@ -10,6 +10,8 @@ export function More({ onPalette }: { onPalette: () => void }) {
   const count = useStore((s) => s.accounts.length);
   const live = sessions.filter((s) => s.accountId === activeId && sessionActive(s)).length;
   const items: [string, string, typeof Flame, string, string?][] = [
+    ['/activity', 'Activity', ListOrdered, 'Everything this burner did, on both chains'],
+    ['/pools', 'Pools', Droplets, 'Fund one goal together, all or nothing'],
     ['/sessions', 'Session keys', Timer, 'Let a game or tip mode pay inside limits you set', live ? `${live} on` : undefined],
     ['/share', 'Share a burner', Gift, 'Hand someone a fresh wallet in one link'],
     ['/burners', 'Burners', Layers, 'Switch, rename or add', String(count)],

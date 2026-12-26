@@ -23,11 +23,45 @@ interface Props {
   onClose: (sentTxid?: string) => void;
 }
 
+/** Every coin going in and every output coming out. */
+export function PlanFlow({ plan }: { plan: TxPlan }) {
+  return (
+    <div className="flow" aria-label="What this transaction does">
+      {plan.inputs.map((i) => (
+        <div className="io" key={`${i.txid}:${i.vout}`}>
+          <span className="chip">{i.inscriptions.length ? 'Inscription coin' : `${ADDR_TYPE_LABEL[i.type]} coin`}</span>
+          <span className="mono faint clip">{shortId(i.txid)}:{i.vout}</span>
+          <span className="v">{formatCoin(i.value)}</span>
+        </div>
+      ))}
+      <div className="arrow"><ArrowDown size={16} /></div>
+      {plan.outputs.map((o, n) => (
+        <div className={`io ${o.role === 'note' ? '' : o.mine ? 'out-mine' : 'out-other'}`} key={n}>
+          {o.role === 'note' ? (
+            <>
+              <MessageSquareLock size={16} className="arc" />
+              <span className="grow">Private note, readable only by the recipient</span>
+            </>
+          ) : (
+            <>
+              <span className={`chip ${o.mine ? 'cool' : plan.chain}`}>{o.role === 'change' ? 'Change, back to you' : o.inscriptions.length ? 'Inscription to' : o.mine ? 'To yourself' : 'To'}</span>
+              <span className="mono clip">{shortAddr(o.address ?? '')}</span>
+              <span className="v">{formatCoin(o.value)}</span>
+            </>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function TxPreview({ plan, title = 'Review', spendableBefore, noteText, onSend, onClose }: Props) {
   const [stage, setStage] = useState<'review' | 'sending' | 'sent' | 'error'>('review');
   const [error, setError] = useState('');
   const [txid, setTxid] = useState('');
   const demo = useStore((s) => s.settings.demo);
+  // Signed, but there was no connection: it waits in this browser and goes out by itself.
+  const held = useStore((s) => s.held.some((h) => h.txid === plan.txid));
   const c = CHAINS[plan.chain];
   const others = plan.outputs.filter((o) => !o.mine && o.address);
   const movingOrdinals = others.flatMap((o) => o.inscriptions);
@@ -50,19 +84,23 @@ export function TxPreview({ plan, title = 'Review', spendableBefore, noteText, o
 
   if (stage === 'sent') {
     return (
-      <Sheet title="Sent" onClose={() => onClose(txid)}>
+      <Sheet title={held ? 'Signed and waiting' : 'Sent'} onClose={() => onClose(txid)}>
         <div className="stack center" style={{ alignItems: 'center', padding: '8px 0 4px' }}>
           <div className="tick-in" style={{ width: 72, height: 72, borderRadius: '50%', background: 'var(--ok-soft)', color: 'var(--ok)', display: 'grid', placeItems: 'center' }}>
             <Check size={38} strokeWidth={2.6} />
           </div>
           <div>
             <div className="num" style={{ fontSize: 'var(--t-2xl)' }}>{headline}</div>
-            <p className="muted" style={{ marginTop: 6 }}>On its way{others[0]?.address ? ` to ${shortAddr(others[0].address)}` : ''}. It confirms with the next block.</p>
+            <p className="muted" style={{ marginTop: 6 }}>
+              {held
+                ? 'There is no connection right now. The payment is signed and kept here, and goes out as soon as this device is back online.'
+                : `On its way${others[0]?.address ? ` to ${shortAddr(others[0].address)}` : ''}. It confirms with the next block.`}
+            </p>
           </div>
           <button className="btn sm ghost" onClick={() => void copyText(txid, 'Transaction id copied')}>
             <span className="mono">{shortId(txid)}</span>
           </button>
-          {!demo && (
+          {!demo && !held && (
             <a className="btn sm quiet" href={providerFor(plan.chain).explorerTx(txid)} target="_blank" rel="noreferrer noopener">
               <ExternalLink size={15} /> View in explorer
             </a>
@@ -83,32 +121,7 @@ export function TxPreview({ plan, title = 'Review', spendableBefore, noteText, o
         </div>
       </div>
 
-      <div className="flow" aria-label="What this transaction does">
-        {plan.inputs.map((i) => (
-          <div className="io" key={`${i.txid}:${i.vout}`}>
-            <span className="chip">{i.inscriptions.length ? 'Inscription coin' : `${ADDR_TYPE_LABEL[i.type]} coin`}</span>
-            <span className="mono faint clip">{shortId(i.txid)}:{i.vout}</span>
-            <span className="v">{formatCoin(i.value)}</span>
-          </div>
-        ))}
-        <div className="arrow"><ArrowDown size={16} /></div>
-        {plan.outputs.map((o, n) => (
-          <div className={`io ${o.role === 'note' ? '' : o.mine ? 'out-mine' : 'out-other'}`} key={n}>
-            {o.role === 'note' ? (
-              <>
-                <MessageSquareLock size={16} className="arc" />
-                <span className="grow">Private note, readable only by the recipient</span>
-              </>
-            ) : (
-              <>
-                <span className={`chip ${o.mine ? 'cool' : plan.chain}`}>{o.role === 'change' ? 'Change, back to you' : o.inscriptions.length ? 'Inscription to' : o.mine ? 'To yourself' : 'To'}</span>
-                <span className="mono clip">{shortAddr(o.address ?? '')}</span>
-                <span className="v">{formatCoin(o.value)}</span>
-              </>
-            )}
-          </div>
-        ))}
-      </div>
+      <PlanFlow plan={plan} />
 
       <dl className="kv" style={{ margin: 'var(--s-4) 2px' }}>
         <dt>Network</dt>

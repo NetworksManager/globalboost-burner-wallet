@@ -32,7 +32,7 @@ export function Tip() {
   const valid = !!parseAddress(to.trim(), 'bsty');
   const amount = pick ?? (custom ? parseCoin(custom) : null);
   // A session started from this screen: no site, BSTY, this burner.
-  const session = useMemo(() => sessions.find((s) => s.accountId === activeId && s.origin === null && s.chain === 'bsty' && sessionActive(s)), [sessions, activeId]);
+  const session = useMemo(() => sessions.find((s) => s.accountId === activeId && s.origin === null && s.chain === 'bsty' && !s.near && sessionActive(s)), [sessions, activeId]);
 
   // Build the transaction as soon as there is an amount and a recipient, so the fee shows before the hold.
   useEffect(() => {
@@ -77,7 +77,7 @@ export function Tip() {
     if (!plan || !amount) return;
     setBusy(true);
     try {
-      await sendPlan(plan, { label: 'Tip' });
+      await sendPlan(plan, { label: 'Tip', holdIfOffline: true });
       done(amount);
     } catch (e) {
       setError((e as Error).message);

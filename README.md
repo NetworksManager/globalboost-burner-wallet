@@ -5,18 +5,59 @@
 <h1 align="center">GlobalBoost Burner</h1>
 
 <p align="center">
-  A burner wallet that lives entirely in the browser, for <strong>GlobalBoost (BSTY)</strong>, <strong>Bitcoin</strong>,
-  <strong>GlobalBoost Ordinals</strong> and <strong>Bitcoin Ordinals</strong>.<br>
-  Open the page and a wallet is ready. No account, no seed phrase, no server of its own.
+  Hand money, words and help to the people around you, the way you would hand over cash.<br>
+  With or without internet. Nothing to install, no account, nobody in the middle.
 </p>
 
 <p align="center"><a href="https://burner.globalboost.ai"><strong>burner.globalboost.ai</strong></a></p>
 
-GlobalBoost Burner is for small, frequent, low-stakes use: tipping, games, events, trading inscriptions. It makes a key
-in your browser on the first visit, keeps it encrypted there, signs there, and can be swept and destroyed when you are
-done with it.
+<p align="center">
+  <img src="docs/screens.webp" width="780" alt="Pouring 8 BSTY to somebody across the room, giving without internet, and a conversation with an open tab">
+</p>
 
-## What it does
+Open the page and you have a wallet. Open **Nearby** and you see the people around you who have one too. Press and hold
+somebody, and coins pour toward them for as long as you hold. Let go, and it is theirs.
+
+It is made for events, markets, festivals, buskers and bars, and for places where the network is down: a signed payment
+passes from phone to phone over Bluetooth and settles when anybody in the chain gets a connection.
+
+It holds **GlobalBoost (BSTY)**, **Bitcoin**, **GlobalBoost Ordinals** and **Bitcoin Ordinals**. The key is made in your
+browser, stays there encrypted, and can be swept and destroyed when you are done with it.
+
+## With the people around you
+
+| | |
+|---|---|
+| **Give** | Press and hold a person. The longer you hold, the more it is. Slide away to change your mind. You see exactly what leaves before it does. |
+| **Ask** | Ask somebody for an amount, with a few words. They see it at once, and give or pass. |
+| **Without internet** | The other person gets your signed payment right away. It says *in hand, not settled yet* until it reaches the network, and neighbours who are willing carry a copy, so whoever gets online first settles it. |
+| **Open a tab** | Like at a bar. What that person asks for is paid without a prompt, inside limits you set, and only while they are around. |
+| **Pools** | Collect for something together: fuel, a round of pizza, water for a shelter. Everybody's coins stay in their own wallet until the goal is reached, and then all go in one payment. Nobody holds the money, and you can take yours back any time before. |
+| **Write** | One private conversation per person, words and payments together. Near: over the mesh. Away: as a sealed link, or through public relays if you switch that on. |
+| **People on Bitchat** | You also see people who run the Bitchat app without a wallet. Write to them, or send a gift: a link that opens as a small wallet with money in it. |
+| **Warmth** | People who give and receive glow. Others see one of four steps, never a number, and you can switch it off. |
+| **Go dark** | You are invisible until you say otherwise, and again after an hour without a touch. Every visit uses a new radio identity. |
+
+### How to get into the room
+
+| You have | Do this |
+|---|---|
+| Android or a computer, with Chrome or Edge | **Join over Bluetooth**, and pick a phone nearby that runs [Bitchat](https://github.com/permissionlesstech/bitchat). One such phone in the room connects everybody who can reach it. |
+| An iPhone, Safari or Firefox | **Pair with someone**: scan each other's codes on the same Wi-Fi or a phone's hotspot. The hotspot needs no internet. |
+| Just curiosity | `npm run dev:demo` and **Walk into the demo room**. The people are made up, the protocol is real. |
+
+Browsers can join a Bluetooth mesh but cannot announce themselves on one. That is why two browsers need a Bitchat phone
+between them, or a code. A small companion app that removes this limit is on the [roadmap](ROADMAP.md).
+
+### Good to know
+
+- **In hand is not settled.** Without internet nobody can check that the coins behind a payment were not spent twice. Take
+  offline payments from people you can see, in amounts you could lose.
+- **Burners you meet learn your address**, and with it what this burner holds, because every chain is public. Go as a fresh
+  burner to an event and sweep it afterwards. The Nearby screen offers that with one tap.
+- **Your burner's name is visible to everybody in radio range.** Do not put your real name in it.
+
+## The wallet underneath
 
 | | |
 |---|---|
@@ -29,9 +70,9 @@ done with it.
 | **Ordinals-safe by construction** | Coins that carry inscriptions or runes are never spent as money. They only move through the inscription and sweep flows, which keep the inscribed unit in place. |
 | **Safe to leave** | You set how much you are comfortable keeping in a browser. The home screen shows each balance against that line and offers to move the rest out. |
 | **Heat** | One number for how exposed a burner is, from how recently and how often it was used and how far it is over the line. Hot burners glow; the app suggests rotating to a fresh one. |
-| **Tip mode** | Preset BSTY amounts and one hold to send. A tip session makes taps pay at once. |
+| **Tip mode** | Preset BSTY amounts and one hold to send, for people who are not nearby. A tip session makes taps pay at once. |
 | **Session keys** | Time-limited, amount-limited, address-limited permission to pay without a prompt, for games and apps (Burner Connect) or for rapid tipping. |
-| **Encrypted notes** | Burner-to-burner messages encrypted with the wallet keys themselves, as a link or attached to a payment. |
+| **Encrypted notes** | Messages encrypted with the wallet keys themselves, as a link or attached to a payment. They appear in the same conversation as everything else. |
 | **Share a burner** | Make a fresh burner for someone else, put a little in it, hand it over as a link or QR, optionally passphrase-protected. |
 | **Sweep and burn** | Send everything to a cold wallet in one transaction, then destroy the key, with a burn animation worth watching. |
 | **Several burners** | As many as you like in one browser, each with its own name, coin, balance and heat. |
@@ -43,7 +84,7 @@ done with it.
 ```sh
 npm install
 npm run dev          # http://localhost:5173, live servers
-npm run dev:demo     # made-up balances and inscriptions, no network
+npm run dev:demo     # made-up balances, inscriptions and people, no network
 npm test             # unit tests
 npm run build        # type check, then a static build in dist/
 ```
@@ -56,7 +97,7 @@ Node.js 20 or newer.
 server. The build uses relative paths and hash routes, so it works from the root of a domain or from any sub-folder
 without configuration.
 
-Serve it over **HTTPS**. Browsers only allow the camera (QR scanning), the clipboard, the service worker and
+Serve it over **HTTPS**. Browsers only allow Bluetooth, the camera (QR scanning), the clipboard, the service worker and
 non-exportable keys on secure origins.
 
 `npm run build:demo` produces a build that always uses demo data. It is what the hosted preview runs.
@@ -92,7 +133,8 @@ the address the wallet is served from (the default `*` does).
 
 ## Architecture
 
-Everything is client-side. There is no backend in this repository and none is needed.
+Everything is client-side. There is no backend in this repository and none is needed. This section covers the wallet; the
+mesh, the protocol, pools and the threat model are explained in **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 
 ```
                          your browser
@@ -101,8 +143,13 @@ Everything is client-side. There is no backend in this repository and none is ne
 │     │                                                                 │
 │  src/state         store.ts    app state (no secrets), persistence    │
 │     │              actions.ts  the only code that touches the vault   │
+│     │              nearby.ts   who is around, how a message travels   │
+│     │              energy.ts   gives, asks, tabs, held payments, pools│
 │     │              sync.ts     polling, new-block socket, auto-lock   │
 │     │              connect.ts  session requests from other pages      │
+│     │                                                                 │
+│  src/energy        cards, pools, handed-over payments, sealed mail    │
+│  src/mesh          Bitchat's protocol over Bluetooth, WebRTC, app     │
 │     │                                                                 │
 │  src/core          keys.ts       key generation, addresses, WIF       │
 │     │              vault.ts      encrypted storage, PIN, backups      │
@@ -147,7 +194,9 @@ from the other. Export is explicit: hold to show the WIF or hex key, or save an 
 
 ### What leaves the browser
 
-Only requests for public chain data (your addresses are visible to the servers you ask) and signed transactions.
+By default, only requests for public chain data (your addresses are visible to the servers you ask) and signed
+transactions. While you are visible on the Nearby screen, also what the section above describes, to the people near you.
+With *Reach people who are away* switched on, sealed messages go to the Nostr relays listed in Settings.
 Point the three server settings at your own Ordpool, Esplora and ord instances to keep even that to yourself.
 There is no analytics, no cookies and no third-party script.
 
@@ -190,6 +239,7 @@ await burner.requestSession({                      // the person approves this i
   label: 'Boost Arcade', chain: 'bsty',
   budget: BurnerConnect.coins(5), perPayment: BurnerConnect.coins(0.25),
   minutes: 30, allow: ['gb1p...'],
+  // near: '<wallet key>',                         // optional: only while that burner is around
 });
 const { txid } = await burner.pay('gb1p...', BurnerConnect.coins(0.1));
 ```
@@ -205,6 +255,7 @@ Both burners use the Taproot output key that is already in their address, so an 
 someone. The shared key is HKDF-SHA256 over the ECDH secret of the two keys; the cipher is ChaCha20-Poly1305. A note
 that opens also proves which burner wrote it.
 
+- **Near and far.** The same sealed note travels inside an encrypted mesh session, or over Nostr relays if you allow it.
 - **Link notes** of any length are shared as a link or QR.
 - **Payment notes** of up to 48 bytes ride in a data output of a payment. The recipient's wallet finds and opens them
   by itself.
@@ -223,13 +274,29 @@ npm test
 - `tests/vault.test.ts` encryption at rest, the non-exportable device key, PIN lock, store repair, burn, backups.
 - `tests/misc.test.ts` amounts, links, notes, session rules, heat, metadata.
 - `tests/providers.test.ts` the chain adapters against recorded-shape server replies (no network).
+- `tests/mesh-packet.test.ts` packets and encryption against the test vectors Bitchat publishes.
+- `tests/mesh-node.test.ts` meeting, relaying, crowds, fragments and lost links, with a strict model of a Bitchat phone.
+- `tests/energy.test.ts` cards, handed-over payments, and pools with independently checked signatures.
+- `tests/nostr.test.ts` far delivery against the official NIP-44 vector.
+- `tests/exchange.test.ts` the whole wallet in a room of people: giving, asking, tabs, offline payments, pools, going dark.
 
 ## Status
 
-Version 0.1.0. The logic layer is covered by the unit tests above and the interface has been run end to end in a
-headless browser against the demo provider. The chain adapters follow the Ordpool GlobalBoost source and the public
-Esplora and ord APIs and are tested against recorded-shape replies. Before trusting it with more than pocket money,
-send a small payment and a test inscription in and out on each chain.
+Version 0.2.0. The logic is covered by the tests above, and the interface has been run end to end in Chrome against the
+demo data, including two separate browsers pairing and paying each other.
+
+**Not yet tried on real devices.** Compatibility with Bitchat phones follows from its source code and published test
+vectors, and has only been tested against a model of such a phone. Bluetooth, iPhones, live chains and live relays still
+need a real test, and nobody outside the project has reviewed the security. [ARCHITECTURE.md](ARCHITECTURE.md) has the
+exact list, and closing it is the first item on the [roadmap](ROADMAP.md).
+
+Before trusting it with more than pocket money, send a small payment and a test inscription in and out on each chain.
+
+## Thanks
+
+The mesh speaks the protocol of [Bitchat](https://github.com/permissionlesstech/bitchat), which its authors put in the
+public domain. [ARCHITECTURE.md](ARCHITECTURE.md#12-what-was-taken-from-bitchat) lists what was adapted. This project is
+not affiliated with Bitchat.
 
 ## License
 

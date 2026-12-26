@@ -6,6 +6,7 @@ import { parseAddress } from '../../core/keys';
 import { CHAINS, type ChainId } from '../../core/networks';
 import { SESSION_DURATIONS, sessionActive, sessionRemaining, type Session } from '../../core/sessions';
 import { createSession, endSession } from '../../state/actions';
+import { closeTab } from '../../state/energy';
 import { toast, useStore } from '../../state/store';
 import { ChainTabs } from '../components/inputs';
 import { Banner, ChainChip, Empty, Field, PageHead, Segmented, Sheet } from '../components/ui';
@@ -29,6 +30,7 @@ export function SessionCard({ s }: { s: Session }) {
         <ChainChip chain={s.chain} />
       </div>
       {s.origin && <div className="small mono faint clip">{s.origin}</div>}
+      {s.near && <div className="small faint">Only while {s.near.name} is nearby</div>}
       <div className="meter" style={{ margin: '6px 0 2px' }}>
         <div className="fill" style={{ width: `${used * 100}%`, background: 'var(--ember)' }} />
       </div>
@@ -41,7 +43,7 @@ export function SessionCard({ s }: { s: Session }) {
           {`. Up to ${formatCoin(s.perPayment)} per payment`}
           {s.allow.length ? `, ${s.allow.length} allowed address${s.allow.length === 1 ? '' : 'es'}` : ''}
         </span>
-        {live && <button className="btn sm danger" onClick={() => (endSession(s.id), toast('Session ended'))}>End</button>}
+        {live && <button className="btn sm danger" onClick={() => ((s.near ? closeTab(s) : endSession(s.id)), toast('Session ended'))}>End</button>}
       </div>
       {live && <div className="tiny faint">{formatCoin(sessionRemaining(s))} {c.ticker} left in this session</div>}
     </div>

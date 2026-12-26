@@ -29,6 +29,7 @@ import { taprootOutputKey } from './keys';
 
 const SALT = text.enc('GlobalBoost Burner note v1');
 const LINK_VERSION = 1;
+const ENVELOPE_VERSION = 2;
 const MEMO_MAGIC = new Uint8Array([0x47, 0x42, 0x4e, 0x01]); // "GBN" 1
 /** Longest text that fits in a payment note: 80 bytes less magic, nonce and tag. */
 export const MAX_PAYMENT_NOTE_BYTES = 80 - 4 - 12 - 16;
@@ -90,6 +91,30 @@ export function readLinkNote(myPriv: Uint8Array, myPub: Uint8Array, peerKey: Uin
     if (raw[0] !== LINK_VERSION || raw.length < 1 + 32 + 12 + 16) return null;
     const key = sharedKey(myPriv, myPub, peerKey);
     return text.dec(chacha20poly1305(key, raw.slice(33, 45)).decrypt(raw.slice(45)));
+  } catch {
+    return null;
+  }
+}
+
+/* ---------------- envelopes ---------------- */
+
+/**
+ * Same construction as a link note, for bytes instead of text. Used when a
+ * message has to travel outside a live session (see energy/nostr.ts): whoever
+ * opens it knows which burner sealed it.
+ */
+export function sealEnvelope(myPriv: Uint8Array, myPub: Uint8Array, theirOutputKey: Uint8Array, body: Uint8Array): Uint8Array {
+  const key = sharedKey(myPriv, myPub, theirOutputKey);
+  const nonce = randomBytes(12);
+  return concat(new Uint8Array([ENVELOPE_VERSION]), taprootOutputKey(myPub), nonce, chacha20poly1305(key, nonce).encrypt(body));
+}
+
+export function openEnvelope(myPriv: Uint8Array, myPub: Uint8Array, raw: Uint8Array): { senderKey: Uint8Array; body: Uint8Array } | null {
+  if (raw[0] !== ENVELOPE_VERSION || raw.length < 1 + 32 + 12 + 16) return null;
+  try {
+    const senderKey = raw.slice(1, 33);
+    const key = sharedKey(myPriv, myPub, senderKey);
+    return { senderKey, body: chacha20poly1305(key, raw.slice(33, 45)).decrypt(raw.slice(45)) };
   } catch {
     return null;
   }

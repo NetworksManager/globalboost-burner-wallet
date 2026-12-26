@@ -4,6 +4,7 @@
  *  - request links that open GlobalBoost Burner with a payment filled in
  *  - claim links that hand a whole temporary burner to someone
  *  - note links that carry an encrypted message
+ *  - pairing links that connect two browsers directly (see mesh/links/pair.ts)
  * Everything after the "#" stays in the browser: it is never sent to a server.
  */
 import { detectAddress, parseAddress } from './keys';
@@ -50,10 +51,15 @@ export function buildNoteLink(payload: string, base = appBase()): string {
   return `${base}#/note/${payload}`;
 }
 
+export function buildPairLink(payload: string, base = appBase()): string {
+  return `${base}#/pair/${payload}`;
+}
+
 export type Scanned =
   | { kind: 'pay'; request: PayRequest }
   | { kind: 'claim'; payload: string }
   | { kind: 'note'; payload: string }
+  | { kind: 'pair'; payload: string }
   | { kind: 'key'; key: string }
   | { kind: 'unknown' };
 
@@ -62,7 +68,7 @@ export function parseScanned(input: string): Scanned {
   const raw = input.trim();
   if (!raw) return { kind: 'unknown' };
 
-  // App links: anything with "#/pay?", "#/claim/" or "#/note/".
+  // App links: anything with "#/pay?", "#/claim/", "#/note/" or "#/pair/".
   const hash = raw.includes('#/') ? raw.slice(raw.indexOf('#/') + 1) : raw.startsWith('/') ? raw : '';
   if (hash.startsWith('/pay?')) {
     const q = new URLSearchParams(hash.slice(5));
@@ -79,6 +85,7 @@ export function parseScanned(input: string): Scanned {
   }
   if (hash.startsWith('/claim/')) return { kind: 'claim', payload: hash.slice(7) };
   if (hash.startsWith('/note/')) return { kind: 'note', payload: hash.slice(6) };
+  if (hash.startsWith('/pair/')) return { kind: 'pair', payload: hash.slice(6) };
 
   // BIP21.
   const m = /^(globalboost|bitcoin|bsty):(?:\/\/)?([^?]+)(?:\?(.*))?$/i.exec(raw);

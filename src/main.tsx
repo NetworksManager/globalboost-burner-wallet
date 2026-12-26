@@ -6,6 +6,7 @@ import { App } from './App';
 import { boot } from './state/actions';
 import { startConnect } from './state/connect';
 import { DEMO_BUILD, setState, toast } from './state/store';
+import { startEnergy } from './state/energy';
 import { startSync } from './state/sync';
 
 /**
@@ -32,6 +33,7 @@ function start(): void {
     .then(() => {
       startSync();
       startConnect();
+      startEnergy();
     })
     .catch((e: Error) => {
       setState({ phase: 'ready' });

@@ -14,6 +14,8 @@
  *     minutes: 30,
  *     allow: ['gb1p...'],                             // optional: the only addresses that can be paid
  *                                                     // ('self' stands for the burner's own address)
+ *     near: 'gb1p...',                                // optional: only while this burner is within
+ *                                                     // reach of the local mesh (a table, a stall)
  *   });
  *   const { txid } = await burner.pay('gb1p...', BurnerConnect.coins(0.1));
  *

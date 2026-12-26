@@ -1,7 +1,7 @@
 {
   "name": "GlobalBoost Burner",
   "short_name": "Burner",
-  "description": "A fully client-side burner wallet for GlobalBoost (BSTY), Bitcoin and Ordinals.",
+  "description": "Give, ask and write to the people around you, even without internet. A burner wallet for GlobalBoost (BSTY), Bitcoin and Ordinals that lives in your browser.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
@@ -15,6 +15,7 @@
     { "src": "brand/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "shortcuts": [
+    { "name": "Nearby", "url": "./#/nearby" },
     { "name": "Receive", "url": "./#/receive" },
     { "name": "Send", "url": "./#/send" },
     { "name": "Tip BSTY", "url": "./#/tip" }

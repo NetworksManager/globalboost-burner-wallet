@@ -1,0 +1,71 @@
+# Roadmap
+
+In order of priority. Each item says why it comes where it does and how to tell when it is done. How things work today is
+in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## 1. Try it on real devices
+
+Everything so far was tested against a model. Until this is done, treat Nearby as a preview.
+
+| Test | Done when |
+|---|---|
+| One Android phone with Chrome, one iPhone and one Android phone with Bitchat from the store | The burner sees both, private messages go both ways, and neither app shows errors. |
+| Two Android phones with Chrome and a Bitchat phone between them | A give arrives through the Bitchat phone, receipt included. |
+| The same with airplane mode on and Bluetooth on | The payment is *in hand* on both sides and settles after one of them reconnects. |
+| Two iPhones on a hotspot without mobile data | Pairing by code works at the first try, in sunlight and in a dark room. |
+| Live chain, pocket money | A give, a pool with three people and a pledge taken back, on BSTY first, then Bitcoin. |
+| One hour visible, screen on | Battery use is written down, and the announce interval adjusted if needed. |
+
+## 2. Before promoting it
+
+- **Fresh receive addresses.** Today a card shows your address, and with it your balance. Silent-payment style one-time
+  addresses, or a handful of prepared ones per person, would let people pay you without learning what you hold. This is
+  the largest privacy gain available.
+- **An outside security review** of `src/mesh/noise.ts`, `src/energy/` and `src/state/energy.ts`.
+- **Block and mute** a person, in Nearby and in far messages.
+- **Tell the Bitchat project** about the two `0x47` extension points, so they stay free and nobody is surprised.
+
+## 3. The companion app
+
+A thin native app, first Android, then iOS: the wallet in a web view plus Bitchat's public domain Bluetooth layer, joined
+by the `window.GlobalBoostMesh` interface that the page already supports.
+
+It removes the main limit of the browser: burners would find each other directly, with no Bitchat phone in between, and
+keep relaying with the screen off. It holds no keys. Done when two phones with nothing but the companion can pay each
+other in a field without any network.
+
+Two smaller steps on the way:
+
+- **Event beacon.** A cheap always-on relay (a Raspberry Pi or ESP32 speaking Bitchat's protocol) at the bar or the info
+  desk, so visitors with only a browser are connected without needing somebody else's phone.
+- **NFC and tap to pair** on Android, as a faster way in than two scans.
+
+## 4. A deeper mesh
+
+- **Carry for later.** Hand a sealed message to somebody who is leaving toward the recipient. Bitchat has a courier format
+  to be compatible with.
+- **Gossip sync**, so latecomers get pools and receipts they missed from anybody, not only from those who hold them.
+- **More than two pairs.** Someone paired with two people already relays between them. Make chains and small rings of
+  paired iPhones form without thinking about it.
+- **Settlement by relay.** A person with internet offers to broadcast for the whole room, and shows what was settled.
+- **Shared contacts with Bitchat:** favourites, and its Nostr private messages, so a conversation started in one app can go
+  on in the other.
+
+## 5. More ways to exchange energy
+
+- **Being near, proven.** Bluetooth Channel Sounding or UWB through the companion, so a tab can require a few metres
+  instead of "in the mesh".
+- **Offline payments with something behind them.** A deposit that a cheated receiver can claim, for vendors who take many
+  offline payments.
+- **Pools with parts:** several beneficiaries, a minimum and a stretch goal, a public page for the wall of the venue.
+- **Asks to the room.** "Anyone have a power bank?" An offer or a need without an amount, answered by a person.
+- **Give an inscription** the same way as coins: press, hold, let go.
+- **Group rounds:** split a bill among the people you point at.
+
+## 6. Housekeeping
+
+- Load the mesh code only when Nearby is opened. It would make the first visit lighter (now 266 kB compressed).
+- Keep the logo and rounded dots of the receive code only if real phones read it as well as a plain one. In a
+  simulation the plain style read noticeably better.
+- Translations. All text is in the components today.
+- Automated browser tests in CI, from the scripts that were used by hand for this version.

@@ -1,8 +1,8 @@
 {
   "name": "globalboost-burner-wallet",
   "private": true,
-  "version": "0.1.0",
-  "description": "GlobalBoost Burner: a fully client-side burner wallet for GlobalBoost (BSTY), Bitcoin and Ordinals",
+  "version": "0.2.0",
+  "description": "GlobalBoost Burner: hand money, words and help to the people around you, from a burner wallet that lives in the browser",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -23,6 +23,7 @@
     "@noble/hashes": "^2.5.1",
     "@scure/base": "^2.5.1",
     "@scure/btc-signer": "^2.5.0",
+    "fflate": "^0.8.4",
     "jsqr": "^1.4.0",
     "lucide-react": "^1.96.0",
     "qrcode": "^1.5.4",

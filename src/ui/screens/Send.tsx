@@ -106,7 +106,7 @@ export function Send() {
           plan={plan}
           spendableBefore={totals.spendable}
           noteText={canNote && note.trim() ? note.trim() : undefined}
-          onSend={() => sendPlan(plan, { label: toCold ? 'Moved to cold wallet' : memo || undefined, kind: toCold ? 'swept' : 'sent' })}
+          onSend={() => sendPlan(plan, { label: toCold ? 'Moved to cold wallet' : memo || undefined, kind: toCold ? 'swept' : 'sent', holdIfOffline: true })}
           onClose={(sent) => (setPlan(null), sent && go('/', true))}
         />
       )}

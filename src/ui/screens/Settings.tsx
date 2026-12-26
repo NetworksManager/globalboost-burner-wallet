@@ -1,6 +1,6 @@
 /** Settings: look, PIN and auto-lock, the safe-to-leave line, cold wallets, servers, install. */
 import { useEffect, useState } from 'react';
-import { Download, Lock, RotateCcw, ShieldCheck } from 'lucide-react';
+import { Download, Lock, Radio, RotateCcw, ShieldCheck } from 'lucide-react';
 import { formatCoin, parseCoin } from '../../core/format';
 import { parseAddress } from '../../core/keys';
 import { CHAIN_IDS, CHAINS, DEFAULT_ENDPOINTS, type ChainId } from '../../core/networks';
@@ -44,6 +44,38 @@ function PinFlow({ onClose }: { onClose: () => void }) {
       />
       <p className="small faint center" style={{ marginTop: 16 }}>There is no reset. If you forget the PIN, the keys can only come back from a backup.</p>
     </Sheet>
+  );
+}
+
+/** How this burner behaves among others. */
+function NearbySettings() {
+  const n = useStore((s) => s.settings.nearby);
+  const demo = useStore((s) => s.settings.demo);
+  const connected = useStore((s) => s.nearby.relays);
+  const [relays, setRelays] = useState(n.relays.join('\n'));
+  const set = (p: Partial<S['nearby']>) => updateSettings({ nearby: { ...n, ...p } });
+  const list = relays.split(/\s+/).filter(Boolean);
+  const bad = list.find((r) => !/^wss:\/\/[^\s/]+(\/\S*)?$/.test(r));
+  return (
+    <section className="card stack">
+      <h2 className="h2 row tight"><Radio size={19} /> Nearby</h2>
+      <Toggle label="Carry payments for others" hint="Put a neighbour's signed payment on the network when you are online and they are not. The server sees it come from you." checked={n.carry} onChange={(carry) => set({ carry })} />
+      <Toggle label="Show how busy I am" hint="People you meet see one of four steps, never numbers." checked={n.warmth} onChange={(warmth) => set({ warmth })} />
+      <div className="field">
+        <span className="label">Go dark after</span>
+        <Segmented label="Go dark after" value={String(n.autoOffMin)} onChange={(v) => set({ autoOffMin: Number(v) })} options={[['15', '15 min'], ['60', '1 h'], ['240', '4 h'], ['0', 'Never']]} />
+        <span className="hint">Without a touch. Saves battery, and an open tab keeps you visible.</span>
+      </div>
+      <Toggle label="Reach people who are away" hint={demo ? 'Not used with demo data.' : `Leaves sealed messages with public Nostr relays${n.far ? `, ${connected} connected` : ''}.`} checked={n.far} onChange={(far) => set({ far })} />
+      {n.far && (
+        <>
+          <p className="small muted">Relays see your internet address and a mailbox name that changes every day, not your burner's address, and they cannot read anything. They are run by other people.</p>
+          <Field label="Relays" hint="One per line." error={bad ? `Not a relay address: ${bad}` : null}>
+            <textarea className="input mono" rows={3} value={relays} onChange={(e) => setRelays(e.target.value)} onBlur={() => !bad && list.length > 0 && set({ relays: list.slice(0, 6) })} />
+          </Field>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -111,6 +143,8 @@ export function Settings() {
         </div>
       </section>
 
+      <NearbySettings />
+
       <section className="card stack">
         <h2 className="h2">Safe to leave</h2>
         <p className="small muted">How much you are comfortable keeping in a browser. The home screen shows your balance against this line and offers to move the rest out.</p>
@@ -164,7 +198,7 @@ export function Settings() {
           <a href="https://github.com/NetworksManager/globalboost-burner-wallet" target="_blank" rel="noopener">Source code</a>
           <button className="linkbtn" onClick={() => go('/backup')}>Keys and backup</button>
         </div>
-        <p className="tiny faint">GlobalBoost Burner 0.1.0. Open source, MIT. Keys are made, kept and used only in this browser.</p>
+        <p className="tiny faint">GlobalBoost Burner 0.2.0. Open source, MIT. Keys are made, kept and used only in this browser.</p>
       </section>
 
       {pinOpen && <PinFlow onClose={() => setPinOpen(false)} />}

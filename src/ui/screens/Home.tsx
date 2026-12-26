@@ -1,6 +1,6 @@
 /** Home: the burner's coin and heat, both balances against their safe line, and the main actions. */
 import { useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, ChevronRight, Flame, HandCoins, Plus, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, ChevronRight, Flame, HandCoins, Plus, Radio, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { HistoryItem } from '../../chain/types';
 import { formatCoin, glanceDecimals, shortAddr, timeAgo } from '../../core/format';
 import { CHAINS, type ChainId } from '../../core/networks';
@@ -125,6 +125,23 @@ export function ActivityRow({ h, onClick }: { h: HistoryItem; onClick?: () => vo
   );
 }
 
+/** The way to the people around, with what is going on there. */
+function NearbyRow() {
+  const on = useStore((s) => s.nearby.on);
+  const count = useStore((s) => Object.values(s.nearby.people).filter((p) => p.burner).length);
+  const held = useStore((s) => s.held.filter((h) => h.role !== 'carried').length);
+  return (
+    <button className="way lead" onClick={() => go('/nearby')}>
+      <span className="ico"><Radio size={22} /></span>
+      <span className="grow">
+        <b>{on ? (count ? `${count} burner${count === 1 ? '' : 's'} around you` : 'Looking around') : 'See who\'s around'}</b>
+        <span className="small muted">{held ? `${held} payment${held === 1 ? '' : 's'} in hand, waiting for a connection` : on ? 'Hold someone to give, tap to talk' : 'Give, ask and write across the room, even offline'}</span>
+      </span>
+      <ChevronRight size={18} className="faint" />
+    </button>
+  );
+}
+
 function PrivAddr({ a }: { a: string }) {
   const privacy = useStore((s) => s.settings.privacy);
   return <span className="mono">{privacy ? '••••••' : shortAddr(a, 7, 5)}</span>;
@@ -179,6 +196,7 @@ export function Home() {
           </div>
         </section>
 
+        <NearbyRow />
         {status?.note && <Banner kind="warn">{status.note}</Banner>}
         {!onboarded && (
           <section className="card stack tight">

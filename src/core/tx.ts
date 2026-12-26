@@ -28,7 +28,8 @@ export interface UtxoInscription {
   kind?: string;
 }
 
-export type HoldReason = 'inscription' | 'runes' | 'small' | 'immature' | 'unconfirmed';
+/** 'pledged': promised to an energy pool (see energy/pool.ts). Spending it takes the pledge back. */
+export type HoldReason = 'inscription' | 'runes' | 'small' | 'immature' | 'unconfirmed' | 'pledged';
 
 export interface Utxo {
   txid: string;

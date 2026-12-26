@@ -1,10 +1,11 @@
 /** App shell: top bar, routes, tab bar, global shortcuts and the overlays that can appear anywhere. */
 import { useCallback, useEffect, useState } from 'react';
-import { Activity as ActivityIcon, ChevronDown, Command, Eye, EyeOff, Flame, Gamepad2, Gem, Lock, Menu, MessageSquareLock } from 'lucide-react';
+import { ChevronDown, Command, Eye, EyeOff, Flame, Gamepad2, Gem, Lock, Menu, Radio, UsersRound } from 'lucide-react';
 import { formatCoin } from './core/format';
 import { CHAINS } from './core/networks';
 import { sessionActive } from './core/sessions';
 import { createBurner, lock, receiveLinkNote, switchBurner, unlock, updateSettings } from './state/actions';
+import { unreadOf } from './state/energy';
 import { answerSessionAsk, onSessionAsk, type SessionAsk } from './state/connect';
 import { DEMO_BUILD, getState, toast, useStore } from './state/store';
 import { Coin } from './ui/components/Coin';
@@ -20,8 +21,10 @@ import { Burners } from './ui/screens/Burners';
 import { Fund } from './ui/screens/Fund';
 import { Home } from './ui/screens/Home';
 import { More } from './ui/screens/More';
-import { Notes, Thread } from './ui/screens/Notes';
+import { Nearby } from './ui/screens/Nearby';
 import { InscriptionPage, Ordinals } from './ui/screens/Ordinals';
+import { Conversation, People, Phone } from './ui/screens/People';
+import { PoolPage, Pools } from './ui/screens/Pools';
 import { Receive } from './ui/screens/Receive';
 import { Send } from './ui/screens/Send';
 import { Sessions } from './ui/screens/Sessions';
@@ -72,7 +75,7 @@ function OpenNote({ payload }: { payload: string }) {
   return failed ? (
     <div className="stack">
       <Banner kind="bad">This note was not written for any burner in this browser. Open the link on the device that holds the burner it was sent to.</Banner>
-      <button className="btn" onClick={() => go('/notes', true)}>Go to Notes</button>
+      <button className="btn" onClick={() => go('/notes', true)}>Go to People</button>
     </div>
   ) : (
     <div className="empty"><Spinner size={22} /></div>
@@ -115,6 +118,7 @@ function AskSheet({ ask }: { ask: SessionAsk }) {
           <dt>Budget</dt><dd>{formatCoin(ask.budget)} {c.ticker}, fees included</dd>
           <dt>Per payment</dt><dd>up to {formatCoin(ask.perPayment)} {c.ticker}</dd>
           <dt>Lasts</dt><dd>{ask.minutes} minutes</dd>
+          {ask.near && (<><dt>Only near</dt><dd>{ask.near.name}</dd></>)}
           <dt>Can pay</dt><dd>{ask.allow.length ? `only ${ask.allow.length} listed address${ask.allow.length === 1 ? '' : 'es'}` : 'any address'}</dd>
         </dl>
         {ask.allow.length === 0 && <Banner kind="warn">This session is not limited to particular addresses. Within the budget, the app decides where payments go.</Banner>}
@@ -148,10 +152,10 @@ function BurnerSwitcher({ onClose }: { onClose: () => void }) {
 }
 
 const TABS: [string, string, typeof Flame, string[]][] = [
-  ['/', 'Burner', Flame, ['', 'send', 'receive', 'tip', 'fund', 'pay']],
+  ['/', 'Burner', Flame, ['', 'send', 'receive', 'tip', 'fund', 'pay', 'activity']],
+  ['/notes', 'People', UsersRound, ['notes', 'note']],
+  ['/nearby', 'Nearby', Radio, ['nearby', 'pair', 'phone', 'pools']],
   ['/ordinals', 'Ordinals', Gem, ['ordinals']],
-  ['/activity', 'Activity', ActivityIcon, ['activity']],
-  ['/notes', 'Notes', MessageSquareLock, ['notes', 'note']],
   ['/more', 'More', Menu, ['more', 'sessions', 'share', 'burn', 'backup', 'settings', 'burners', 'claim', 'connect']],
 ];
 
@@ -161,7 +165,8 @@ function Shell() {
   const privacy = useStore((s) => s.settings.privacy);
   const hasPin = useStore((s) => s.hasPin);
   const online = useStore((s) => s.online);
-  const unread = useStore((s) => s.notes.filter((n) => !n.read && n.accountId === s.activeId).length);
+  const unread = useStore((s) => unreadOf(s.activeId));
+  const visible = useStore((s) => s.nearby.on);
   const [palette, setPalette] = useState(false);
   const [switcher, setSwitcher] = useState(false);
   const [help, setHelp] = useState(false);
@@ -176,7 +181,7 @@ function Shell() {
       const el = e.target as HTMLElement | null;
       if (e.metaKey || e.ctrlKey || e.altKey || el?.closest('input, textarea, select, [contenteditable], [role="dialog"]')) return;
       const k = e.key.toLowerCase();
-      const map: Record<string, string> = { s: '/send', r: '/receive', t: '/tip', f: '/fund', o: '/ordinals', a: '/activity', n: '/notes', b: '/burners' };
+      const map: Record<string, string> = { s: '/send', r: '/receive', t: '/tip', f: '/fund', o: '/ordinals', a: '/activity', n: '/notes', b: '/burners', w: '/nearby' };
       if (map[k]) return go(map[k]);
       if (k === '/') return e.preventDefault(), setPalette(true);
       if (k === '?') return setHelp(true);
@@ -216,8 +221,12 @@ function Shell() {
     page = <Ordinals />;
     narrow = false;
   } else if (first === 'activity') page = <Activity />;
-  else if (first === 'notes' && second) page = <Thread key={second} peer={second} />;
-  else if (first === 'notes') page = <Notes />;
+  else if (first === 'notes' && second) page = <Conversation key={second} peer={second} />;
+  else if (first === 'notes') page = <People />;
+  else if (first === 'nearby' || first === 'pair') page = <Nearby key={first} />;
+  else if (first === 'phone' && second) page = <Phone key={second} id={second} />;
+  else if (first === 'pools' && second) page = <PoolPage key={second} id={second} />;
+  else if (first === 'pools') page = <Pools />;
   else if (first === 'note' && second) page = <OpenNote payload={second} />;
   else if (first === 'more') page = <More onPalette={openPalette} />;
   else if (first === 'sessions') page = <Sessions />;
@@ -249,7 +258,7 @@ function Shell() {
       <nav className="tabbar" aria-label="Main">
         <div className="rail-brand"><img src="./brand/icon-128.png" alt="" /> <span>GlobalBoost<br />Burner</span></div>
         {TABS.map(([path, label, Icon, owns]) => (
-          <button key={path} className="tab" aria-current={owns.includes(first ?? '') ? 'page' : undefined} onClick={() => go(path)}>
+          <button key={path} className={`tab ${path === '/nearby' ? 'heart' : ''}`} data-on={(path === '/nearby' && visible) || undefined} aria-current={owns.includes(first ?? '') ? 'page' : undefined} onClick={() => go(path)}>
             <Icon size={22} />
             {label}
             {path === '/notes' && unread > 0 && <i className="dot" aria-label={`${unread} unread`} />}

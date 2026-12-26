@@ -4,14 +4,18 @@
  * only decrypted for the moment a signature is made (see actions.ts).
  *
  * Persisted to localStorage: burner names and public keys, settings, the local
- * activity log, sessions, sealed notes and a cache of chain data for instant
- * start. All of it is public or already-encrypted information.
+ * activity log, sessions, sealed notes, exchanges with other burners, signed
+ * payments that still wait for a connection, pools, and a cache of chain data
+ * for instant start. All of it is public, meant to become public, or already
+ * encrypted. Who is nearby lives in memory only and is never written down.
  */
 import { useSyncExternalStore } from 'react';
 import type { AddressBalance, FeeRates, HistoryItem, InscriptionCard, ProviderStatus } from '../chain/types';
 import { DEFAULT_ENDPOINTS, type ChainId, type Endpoints } from '../core/networks';
+import { DEFAULT_RELAYS } from '../energy/nostr';
 import type { Session } from '../core/sessions';
 import type { Utxo } from '../core/tx';
+import type { LinkKind } from '../mesh/link';
 
 declare const __DEMO_BUILD__: boolean;
 export const DEMO_BUILD = typeof __DEMO_BUILD__ !== 'undefined' && __DEMO_BUILD__;
@@ -42,8 +46,21 @@ export interface Settings {
   feePreset: 'slow' | 'normal' | 'fast';
   /** Tip buttons, in BSTY units. */
   tipPresets: number[];
+  nearby: NearbySettings;
   /** False until the first-run note has been dismissed. */
   onboarded: boolean;
+}
+
+export interface NearbySettings {
+  /** Use Nostr relays to reach people who are not around. Off until asked for: it talks to other people's servers. */
+  far: boolean;
+  relays: string[];
+  /** Put signed payments of others on the network when this device has a connection and they do not. */
+  carry: boolean;
+  /** Let burners we meet see roughly how busy this one is (four steps, no numbers). */
+  warmth: boolean;
+  /** Stop being visible after this many minutes without a touch. 0: never. */
+  autoOffMin: number;
 }
 
 export interface ChainData {
@@ -59,7 +76,7 @@ export interface ChainData {
   loading: boolean;
 }
 
-export type EventKind = 'created' | 'imported' | 'sent' | 'received' | 'ordinal-sent' | 'ordinal-received' | 'note' | 'session' | 'backup' | 'swept' | 'shared' | 'claimed' | 'security';
+export type EventKind = 'pool' | 'created' | 'imported' | 'sent' | 'received' | 'ordinal-sent' | 'ordinal-received' | 'note' | 'session' | 'backup' | 'swept' | 'shared' | 'claimed' | 'security';
 
 export interface LocalEvent {
   id: string;
@@ -86,6 +103,125 @@ export interface Pending {
   item: HistoryItem;
   /** True once the server reports this transaction, so its balance already includes it. */
   seen?: boolean;
+  /** Signed but not on the network yet: it waits in `held` for a connection. */
+  held?: boolean;
+}
+
+/** A signed payment on its way to the network: ours, one handed to us, or one we carry for somebody else. */
+export interface HeldTx {
+  txid: string;
+  hex: string;
+  chain: ChainId;
+  role: 'mine' | 'theirs' | 'carried';
+  accountId: string | null;
+  /** Exchange it belongs to. */
+  exchange?: string;
+  /** ms */
+  addedAt: number;
+  /** Times the network refused it. */
+  tries: number;
+  nextTry: number;
+}
+
+/**
+ * Value or a request passed between two burners. For a give: 'promised' is
+ * signed and handed over but not on the network, 'sent' is on the network,
+ * 'failed' was refused by it. For an ask: 'open', 'done' or 'declined'.
+ */
+export interface Exchange {
+  id: string;
+  accountId: string;
+  /** Taproot output key of the other burner, hex. */
+  peer: string;
+  peerName: string;
+  kind: 'give' | 'ask';
+  direction: 'in' | 'out';
+  chain: ChainId;
+  amount: number;
+  state: 'promised' | 'sent' | 'failed' | 'open' | 'done' | 'declined';
+  txid?: string;
+  /** A few words with it, sealed (link-note payload). */
+  sealed?: string;
+  /** The other side confirmed it has this in hand. */
+  delivered?: boolean;
+  /** How it travelled. Null: nobody was within reach. */
+  route: 'near' | 'far' | null;
+  /** Unix seconds. */
+  time: number;
+  read: boolean;
+}
+
+export interface PoolRecord {
+  id: string;
+  /** The signed pool as it travels (base64url). */
+  wire: string;
+  /** Set once the finished transaction is on the network. */
+  txid?: string;
+  addedAt: number;
+  hidden?: boolean;
+}
+
+export interface PledgeRecord {
+  id: string;
+  poolId: string;
+  wire: string;
+  /** Burner in this wallet that made it. Null: somebody else's. */
+  accountId: string | null;
+  /** The coin behind it turned out to be spent. */
+  gone?: boolean;
+}
+
+/** Someone within reach of the mesh right now. */
+export interface Person {
+  /** Mesh ID: new every time they become visible. */
+  id: string;
+  /** Their wallet's Taproot output key, once proven inside a session. */
+  key: string | null;
+  name: string;
+  hue: number;
+  /** False: a phone running plain Bitchat. */
+  burner: boolean;
+  /** Takes tips and asks at the moment. */
+  open: boolean;
+  /** 0 to 3, or 0 when they do not share it. */
+  warmth: number;
+  hops: number;
+  via: LinkKind;
+  /** ms */
+  lastSeen: number;
+  session: boolean;
+}
+
+export interface TabOffer {
+  id: string;
+  chain: ChainId;
+  budget: number;
+  perPayment: number;
+  until: number;
+}
+
+export interface ChatLine {
+  id: string;
+  out: boolean;
+  text: string;
+  time: number;
+  delivered?: boolean;
+}
+
+export interface NearbyState {
+  on: boolean;
+  /** Visible but not taking anything when false. */
+  open: boolean;
+  since: number;
+  accountId: string | null;
+  links: { id: string; kind: LinkKind; state: 'open' | 'reconnecting' }[];
+  people: Record<string, Person>;
+  /** Tabs others opened for us, by their key. */
+  tabs: Record<string, TabOffer>;
+  /** Conversations with plain Bitchat phones. Kept in memory only, like Bitchat's own default was. */
+  chats: Record<string, ChatLine[]>;
+  /** Connected Nostr relays. */
+  relays: number;
 }
 
 /** An encrypted note. Only the sealed form is stored; it is opened when shown. */
@@ -95,7 +231,8 @@ export interface Note {
   /** Taproot output key of the other burner, hex. */
   peer: string;
   direction: 'in' | 'out';
-  via: 'link' | 'payment';
+  /** 'near': over the local mesh. 'far': through a Nostr relay. */
+  via: 'link' | 'payment' | 'near' | 'far';
   /** Link payload (base64url) or payment-note bytes (hex). */
   sealed: string;
   time: number;
@@ -131,6 +268,13 @@ export interface State {
   recents: Recent[];
   /** Transactions already checked for payment notes. */
   scanned: string[];
+  exchanges: Exchange[];
+  held: HeldTx[];
+  pools: PoolRecord[];
+  pledges: PledgeRecord[];
+  nearby: NearbyState;
+  /** Demo only: behave as if there were no internet. */
+  pretendOffline: boolean;
   toasts: Toast[];
   hasPin: boolean;
   protection: 'device-key' | 'basic';
@@ -150,6 +294,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoLockMin: 5,
   feePreset: 'normal',
   tipPresets: [1_00000000, 5_00000000, 10_00000000, 25_00000000, 100_00000000],
+  nearby: { far: false, relays: DEFAULT_RELAYS, carry: true, warmth: true, autoOffMin: 60 },
   onboarded: false,
 };
 
@@ -164,6 +309,8 @@ export const EMPTY_CHAIN: ChainData = {
   error: null,
   loading: false,
 };
+
+export const DARK: NearbyState = { on: false, open: true, since: 0, accountId: null, links: [], people: {}, tabs: {}, chats: {}, relays: 0 };
 
 const STATE_KEY = 'gbb:state';
 const CACHE_KEY = 'gbb:cache';
@@ -180,6 +327,12 @@ let state: State = {
   notes: [],
   recents: [],
   scanned: [],
+  exchanges: [],
+  held: [],
+  pools: [],
+  pledges: [],
+  nearby: DARK,
+  pretendOffline: false,
   toasts: [],
   hasPin: false,
   protection: 'device-key',
@@ -201,7 +354,8 @@ export function setState(patch: Partial<State> | ((s: State) => Partial<State>))
   if (!saveTimer) saveTimer = setTimeout(save, 250);
 }
 
-function subscribe(l: () => void): () => void {
+/** Calls `l` after every change. Components use useStore instead. */
+export function subscribe(l: () => void): () => void {
   listeners.add(l);
   return () => listeners.delete(l);
 }
@@ -226,6 +380,16 @@ export function activeAccount(s: State): Account | null {
   return s.accounts.find((a) => a.id === s.activeId) ?? null;
 }
 
+/** The person behind a wallet key, if they are within reach right now. */
+export function personByKey(s: State, key: string): Person | null {
+  return Object.values(s.nearby.people).filter((p) => p.key === key).sort((a, b) => b.lastSeen - a.lastSeen)[0] ?? null;
+}
+
+/** Whether requests to servers can be expected to work. */
+export function reachable(): boolean {
+  return state.online && !state.pretendOffline;
+}
+
 /* ---------------- persistence ---------------- */
 
 function ls(): Storage | null {
@@ -240,9 +404,9 @@ function save(): void {
   saveTimer = null;
   const store = ls();
   if (!store || state.phase === 'loading') return;
-  const { accounts, activeId, settings, events, pending, sessions, notes, recents, scanned } = state;
+  const { accounts, activeId, settings, events, pending, sessions, notes, recents, scanned, exchanges, held, pools, pledges } = state;
   try {
-    store.setItem(STATE_KEY, JSON.stringify({ accounts, activeId, settings, events: events.slice(0, 300), pending, sessions, notes: notes.slice(0, 500), recents: recents.slice(0, 30), scanned: scanned.slice(-400) }));
+    store.setItem(STATE_KEY, JSON.stringify({ accounts, activeId, settings, events: events.slice(0, 300), pending, sessions, notes: notes.slice(0, 500), recents: recents.slice(0, 30), scanned: scanned.slice(-400), exchanges: exchanges.slice(0, 400), held, pools, pledges }));
     // The cache is only for a fast first paint; drop transient flags and keep it small.
     const cache: State['data'] = {};
     for (const a of accounts) {
@@ -274,13 +438,17 @@ export function loadPersisted(): void {
         ...state,
         accounts: p.accounts ?? [],
         activeId: p.activeId ?? null,
-        settings: { ...DEFAULT_SETTINGS, ...p.settings, endpoints: { ...DEFAULT_ENDPOINTS, ...p.settings?.endpoints }, safeLine: { ...DEFAULT_SETTINGS.safeLine, ...p.settings?.safeLine }, cold: { ...DEFAULT_SETTINGS.cold, ...p.settings?.cold } },
+        settings: { ...DEFAULT_SETTINGS, ...p.settings, endpoints: { ...DEFAULT_ENDPOINTS, ...p.settings?.endpoints }, safeLine: { ...DEFAULT_SETTINGS.safeLine, ...p.settings?.safeLine }, cold: { ...DEFAULT_SETTINGS.cold, ...p.settings?.cold }, nearby: { ...DEFAULT_SETTINGS.nearby, ...p.settings?.nearby } },
         events: p.events ?? [],
         pending: p.pending ?? [],
         sessions: p.sessions ?? [],
         notes: p.notes ?? [],
         recents: p.recents ?? [],
         scanned: p.scanned ?? [],
+        exchanges: p.exchanges ?? [],
+        held: p.held ?? [],
+        pools: p.pools ?? [],
+        pledges: p.pledges ?? [],
       };
       if (DEMO_BUILD) state.settings.demo = true;
     }

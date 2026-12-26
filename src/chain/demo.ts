@@ -246,6 +246,14 @@ export function demoProvider(chain: ChainId): ChainProvider {
           if (h) { h.confirmed = true; h.height = 862_700; }
         }, 25_000);
 
+      // Several people can share one transaction (a pool), so the coins and the fee are counted over all of them.
+      let outTotal = 0;
+      for (let o = 0; o < tx.outputsLength; o++) outTotal += Number(tx.getOutput(o).amount ?? 0n);
+      const ids = new Set(Array.from({ length: tx.inputsLength }, (_, i) => `${hex.encode(tx.getInput(i).txid!)}:${tx.getInput(i).index}`));
+      let inTotal = 0;
+      for (const [key, s] of states) if (key.startsWith(chain + ':')) for (const u of s.utxos) if (ids.has(`${u.txid}:${u.vout}`)) inTotal += u.value;
+      let credited = false;
+
       for (const [key, s] of [...states]) {
         if (!key.startsWith(chain + ':')) continue;
         const spent: Utxo[] = [];
@@ -273,6 +281,7 @@ export function demoProvider(chain: ChainId): ChainProvider {
           }
           if (!addr) continue;
           others.push(addr);
+          if (credited) continue;
           // Pay another demo burner (for example a shared one): it sees the coins arrive.
           const key2 = chain + ':' + addr;
           const to = states.get(key2) ?? { utxos: [], history: [], inscriptions: new Map<string, DemoInscription>() };
@@ -287,10 +296,8 @@ export function demoProvider(chain: ChainId): ChainProvider {
           }
           confirmLater(to);
         }
-        // A transaction parsed from raw bytes does not know its input values: work the fee out from the coins spent.
-        let outTotal = 0;
-        for (let o = 0; o < tx.outputsLength; o++) outTotal += Number(tx.getOutput(o).amount ?? 0n);
-        const fee = spent.reduce((n, u) => n + u.value, 0) - outTotal;
+        credited = true;
+        const fee = inTotal - outTotal;
         s.history.unshift({ chain, txid: tx.id, time: now(), height: null, confirmed: false, delta, fee, others: [...new Set(others)].slice(0, 4), inscriptions: moved, hasData: false });
         confirmLater(s);
       }
@@ -351,6 +358,16 @@ export function demoFaucet(chain: ChainId, address: string, value: number): void
     s.utxos.push({ txid, vout: 0, value, address, type: 'tr', confirmed: true, height: 862_700, inscriptions: [] });
     s.history.unshift({ chain, txid, time: now(), height: 862_700, confirmed: true, delta: value, fee: null, others: [otherAddress(chain, 'faucet')], inscriptions: [], hasData: false });
   }
+}
+
+/** Demo only: gives somebody else's address a coin, so the people of the demo can pay with real signatures. */
+export function demoGrant(chain: ChainId, address: string, value: number): Utxo {
+  const key = chain + ':' + address;
+  const s = states.get(key) ?? { utxos: [], history: [], inscriptions: new Map<string, DemoInscription>() };
+  states.set(key, s);
+  const coin: Utxo = { txid: fakeTxid(`grant-${address}-${value}-${s.utxos.length}-${Math.random()}`), vout: 0, value, address, type: 'tr', confirmed: true, height: 862_600, inscriptions: [] };
+  s.utxos.push(coin);
+  return coin;
 }
 
 export function resetDemo(): void {

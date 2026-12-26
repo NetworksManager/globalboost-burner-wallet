@@ -1,10 +1,12 @@
 /**
  * Everything the interface can ask the wallet to do. This is the only module
  * that touches the vault. A private key is decrypted inside `withKey`, used
- * for one job and wiped from memory right after.
+ * for one job and wiped from memory right after. energy.ts and nearby.ts build
+ * on this one and borrow a key the same way, one job at a time.
  */
 import { providerFor } from '../chain';
 import { demoFaucet, resetDemo } from '../chain/demo';
+import { HttpError } from '../chain/http';
 import type { HistoryItem } from '../chain/types';
 import { b64url, keyFromPassphrase, randomBytes, seal, text, unseal, wipe } from '../core/crypto';
 import { addressesFor, bytesToHex, generatePrivateKey, hexToBytes, parsePrivateKey, publicKey, taprootKeyOfAddress, taprootOutputKey, toWif, watchList } from '../core/keys';
@@ -16,7 +18,8 @@ import { buildInscriptionTransfer, buildPayment, buildSweep, moneyCoins, TxError
 import { buildClaimLink, buildNoteLink } from '../core/uri';
 import { makeBackup, readBackup, Vault, type BackupBurner, type BackupFile } from '../core/vault';
 import { formatCoin, withTicker } from '../core/format';
-import { activeAccount, chainData, DEMO_BUILD, EMPTY_CHAIN, flushSave, getState, loadPersisted, logEvent, patchChain, setState, toast, uid, type Account, type Note, type Pending, type Settings } from './store';
+import { decodePledge } from '../energy/pool';
+import { activeAccount, chainData, DEMO_BUILD, EMPTY_CHAIN, flushSave, getState, loadPersisted, logEvent, patchChain, personByKey, reachable, setState, toast, uid, type Account, type Note, type Pending, type Settings } from './store';
 import { haptic } from '../ui/haptics';
 
 let vault: Vault;
@@ -26,7 +29,7 @@ let vault: Vault;
 export async function boot(): Promise<void> {
   loadPersisted();
   // Demo coins live in memory only, so nothing from an earlier visit can still be pending.
-  if (getState().settings.demo) setState({ pending: [], data: {} });
+  if (getState().settings.demo) setState({ pending: [], data: {}, held: [], exchanges: [], pools: [], pledges: [] });
   vault = await Vault.open();
   const ids = new Set(await vault.ids());
   // A burner whose key is gone cannot be used: drop it from the list.
@@ -66,7 +69,7 @@ async function adoptOrphans(): Promise<Account[]> {
   return accounts;
 }
 
-async function withKey<T>(accountId: string, fn: (key: KeyPair) => Promise<T> | T): Promise<T> {
+export async function withKey<T>(accountId: string, fn: (key: KeyPair) => Promise<T> | T): Promise<T> {
   const account = getState().accounts.find((a) => a.id === accountId);
   if (!account) throw new Error('That burner is not in this browser.');
   const priv = await vault.get(accountId);
@@ -77,7 +80,7 @@ async function withKey<T>(accountId: string, fn: (key: KeyPair) => Promise<T> | 
   }
 }
 
-function requireActive(): Account {
+export function requireActive(): Account {
   const a = activeAccount(getState());
   if (!a) throw new Error('Create a burner first.');
   return a;
@@ -156,6 +159,10 @@ export async function burnBurner(accountId: string): Promise<void> {
       pending: s.pending.filter((p) => p.accountId !== accountId),
       sessions: s.sessions.filter((x) => x.accountId !== accountId),
       notes: s.notes.filter((n) => n.accountId !== accountId),
+      exchanges: s.exchanges.filter((x) => x.accountId !== accountId),
+      // Payments it already signed can still settle: they no longer need the key.
+      held: s.held.map((h) => (h.accountId === accountId ? { ...h, accountId: null, role: 'carried' as const } : h)),
+      pledges: s.pledges.map((p) => (p.accountId === accountId ? { ...p, accountId: null } : p)),
     };
   });
   flushSave();
@@ -196,7 +203,7 @@ export function updateSettings(patch: Partial<Settings>): void {
   if ((patch.demo !== undefined && patch.demo !== before.demo) || endpointsChanged) {
     // Different data source: forget what the old one said.
     resetDemo();
-    setState({ data: {}, pending: [] });
+    setState({ data: {}, pending: [], held: [], exchanges: [], pools: [], pledges: [] });
     void refresh(undefined, CHAIN_IDS, { force: true });
   }
 }
@@ -213,8 +220,27 @@ function typeOfOwn(account: Account, chain: ChainId, address: string): AddrType 
 }
 
 /** Overlays this wallet's own unconfirmed transactions on what the server reports. */
-function applyPending(accountId: string, chain: ChainId, utxos: Utxo[]): Utxo[] {
-  const mine = getState().pending.filter((p) => p.accountId === accountId && p.chain === chain);
+function applyPending(accountId: string, chain: ChainId, utxos: Utxo[], pending = getState().pending): Utxo[] {
+  return markPledged(accountId, overlayPending(accountId, chain, utxos, pending));
+}
+
+/** Coins promised to a pool stay in the wallet but are not spent as money. */
+function markPledged(accountId: string, utxos: Utxo[]): Utxo[] {
+  const promised = new Set(getState().pledges.filter((p) => p.accountId === accountId && !p.gone).map((p) => decodePledge(b64url.dec(p.wire))).map((p) => (p ? `${p.txid}:${p.vout}` : '')));
+  if (promised.size === 0 && !utxos.some((u) => u.hold === 'pledged')) return utxos;
+  return utxos.map((u) => (promised.has(`${u.txid}:${u.vout}`) ? { ...u, hold: 'pledged' as const } : u.hold === 'pledged' ? { ...u, hold: undefined } : u));
+}
+
+/** Call after pledges changed, so balances follow at once. */
+export function reapplyHolds(accountId: string): void {
+  for (const c of CHAIN_IDS) {
+    const d = getState().data[accountId]?.[c];
+    if (d) patchChain(accountId, c, { utxos: markPledged(accountId, d.utxos) });
+  }
+}
+
+function overlayPending(accountId: string, chain: ChainId, utxos: Utxo[], pending: Pending[]): Utxo[] {
+  const mine = pending.filter((p) => p.accountId === accountId && p.chain === chain);
   if (mine.length === 0) return utxos;
   const spent = new Set(mine.flatMap((p) => p.spent));
   const have = new Set(utxos.map((u) => `${u.txid}:${u.vout}`));
@@ -243,7 +269,7 @@ export interface RefreshOpts {
 /** Loads balances, coins, history, fees and inscriptions for a burner. Safe to call often. */
 export async function refresh(accountId?: string | null, chains: ChainId[] = CHAIN_IDS, opts: RefreshOpts = {}): Promise<void> {
   const account = getState().accounts.find((a) => a.id === (accountId ?? getState().activeId));
-  if (!account || getState().phase !== 'ready') return;
+  if (!account || getState().phase !== 'ready' || getState().pretendOffline) return;
   await Promise.all(chains.map((c) => refreshChain(account, c, opts)));
 }
 
@@ -259,11 +285,14 @@ function refreshChain(account: Account, chain: ChainId, opts: RefreshOpts): Prom
 /** Makes sure a chain's coins were loaded recently before a transaction is built from them. */
 async function ensureFresh(accountId: string, chain: ChainId, maxAgeMs = 60_000): Promise<void> {
   const d = chainData(getState(), accountId, chain);
+  // Without a connection the last known coins are the best there is. Payments built on them say so.
+  if (!reachable() && d.updatedAt > 0) return;
   if (d.updatedAt === 0 || Date.now() - d.updatedAt > maxAgeMs) await refresh(accountId, [chain]);
 }
 
 async function loadChain(account: Account, chain: ChainId, opts: RefreshOpts, key: string): Promise<void> {
   const before = chainData(getState(), account.id, chain);
+  const outAtStart = new Map(getState().pending.map((p) => [p.txid, !p.held]));
   patchChain(account.id, chain, { loading: true });
   try {
     const provider = providerFor(chain);
@@ -284,22 +313,11 @@ async function loadChain(account: Account, chain: ChainId, opts: RefreshOpts, ke
       status = { ordinalsOk: true };
     }
 
-    // Drop our pending entries once the chain has them (or after three days).
     const confirmed = new Set(history.filter((h) => h.confirmed).map((h) => h.txid));
-    const cutoff = Date.now() / 1000 - 3 * 86400;
-    if (getState().pending.some((p) => p.accountId === account.id && p.chain === chain && (confirmed.has(p.txid) || p.time < cutoff))) {
-      setState((s) => ({ pending: s.pending.filter((p) => !(p.accountId === account.id && p.chain === chain && (confirmed.has(p.txid) || p.time < cutoff))) }));
-    }
-
-    // Pending entries the server now reports are already counted in its balance.
     const reported = new Set(history.map((h) => h.txid));
-    if (getState().pending.some((p) => p.accountId === account.id && p.chain === chain && !p.seen && reported.has(p.txid))) {
-      setState((s) => ({ pending: s.pending.map((p) => (p.accountId === account.id && p.chain === chain && reported.has(p.txid) ? { ...p, seen: true } : p)) }));
-    }
-
     // A broadcast the server still does not know after two minutes was dropped: stop counting on its change.
     const nowS = Date.now() / 1000;
-    for (const p of getState().pending.filter((x) => x.accountId === account.id && x.chain === chain && !x.seen && !reported.has(x.txid) && nowS - x.time > 120)) {
+    for (const p of getState().pending.filter((x) => x.accountId === account.id && x.chain === chain && !x.seen && !x.held && !reported.has(x.txid) && nowS - x.time > 120)) {
       const known = await provider.getTx(p.txid).then(() => true, (e: { status?: number }) => (e?.status === 404 ? false : true));
       if (!known) {
         setState((s) => ({ pending: s.pending.filter((x) => x.txid !== p.txid) }));
@@ -325,7 +343,19 @@ async function loadChain(account: Account, chain: ChainId, opts: RefreshOpts, ke
       }
     }
 
-    patchChain(account.id, chain, { balances, utxos: applyPending(account.id, chain, utxos), history: merged, inscriptions, fees: fees ?? null, status, updatedAt: Date.now(), error: null, loading: false });
+    // Balance and pending entries change in one step, so a payment is never counted twice or not at all in between.
+    setState((s) => {
+      const cutoff = Date.now() / 1000 - 3 * 86400;
+      const mine = (p: Pending) => p.accountId === account.id && p.chain === chain;
+      const pending = s.pending
+        // The chain has them, or three days have passed.
+        .filter((p) => !(mine(p) && (confirmed.has(p.txid) || (p.time < cutoff && !p.held))))
+        // Entries the server now reports are already counted in its balance. Not so for one that went out while
+        // this was loading: the balance was read before it, the history after it. The next load has both.
+        .map((p) => (mine(p) && !p.seen && reported.has(p.txid) && outAtStart.get(p.txid) === !p.held ? { ...p, seen: true } : p));
+      const data = { ...EMPTY_CHAIN, ...s.data[account.id]?.[chain], balances, utxos: applyPending(account.id, chain, utxos, pending), history: merged, inscriptions, fees: fees ?? null, status, updatedAt: Date.now(), error: null, loading: false };
+      return { pending, data: { ...s.data, [account.id]: { ...s.data[account.id], [chain]: data } } };
+    });
     void scanForNotes(account, chain, merged);
   } catch (e) {
     patchChain(account.id, chain, { loading: false, error: (e as Error).message || 'Could not load data.' });
@@ -423,7 +453,8 @@ export async function planSweep(chain: ChainId, to: string, ordinalsTo: string |
   const provider = providerFor(chain);
   // A sweep must see every coin: always read the chain right before building it.
   await ensureFresh(account.id, chain, 5_000);
-  const utxos = chainData(getState(), account.id, chain).utxos;
+  // Coins promised to a pool go too: moving them is how a pledge is taken back.
+  const utxos = chainData(getState(), account.id, chain).utxos.map((u) => (u.hold === 'pledged' ? { ...u, hold: undefined } : u));
   return withKey(account.id, (key) => buildSweep({ chain, key, utxos, to: to.trim(), ordinalsTo: ordinalsTo?.trim() || undefined, includeHeld, feeRate, getRawTx: provider.getRawTx }));
 }
 
@@ -432,13 +463,30 @@ export interface SendMeta {
   /** Shown in the activity log. */
   label?: string;
   kind?: 'sent' | 'ordinal-sent' | 'swept' | 'shared';
+  /** Without a connection, keep the signed payment and send it when there is one, instead of failing. */
+  holdIfOffline?: boolean;
+  /** Exchange this payment belongs to. */
+  exchange?: string;
+}
+
+/** True when a request failed because nothing answered, rather than because the answer was no. */
+export function isUnreachable(e: unknown): boolean {
+  return e instanceof HttpError ? e.status === 0 : e instanceof TypeError;
 }
 
 /** Broadcasts a plan exactly as previewed and records it locally. Returns the transaction id. */
 export async function sendPlan(plan: TxPlan, meta: SendMeta = {}): Promise<string> {
   const account = getState().accounts.find((x) => x.id === (meta.accountId ?? getState().activeId)) ?? requireActive();
   const provider = providerFor(plan.chain);
-  const txid = (await provider.broadcast(plan.hex)) || plan.txid;
+  let txid = plan.txid;
+  let held = false;
+  try {
+    if (!reachable() && meta.holdIfOffline) throw new HttpError('No connection.', 0);
+    txid = (await provider.broadcast(plan.hex)) || plan.txid;
+  } catch (e) {
+    if (!meta.holdIfOffline || !isUnreachable(e)) throw e;
+    held = true;
+  }
   const nowS = Math.floor(Date.now() / 1000);
   const recipients = plan.outputs.filter((o) => !o.mine && o.address).map((o) => o.address!);
   const moved = plan.outputs.filter((o) => !o.mine).flatMap((o) => o.inscriptions);
@@ -456,11 +504,19 @@ export async function sendPlan(plan: TxPlan, meta: SendMeta = {}): Promise<strin
         : [],
     ),
     item,
+    ...(held ? { held } : {}),
   };
+  if (held) setState((s) => ({ held: [...s.held, { txid, hex: plan.hex, chain: plan.chain, role: 'mine', accountId: account.id, exchange: meta.exchange, addedAt: Date.now(), tries: 0, nextTry: 0 }] }));
   const kind = meta.kind ?? (plan.kind === 'inscription' ? 'ordinal-sent' : plan.kind === 'sweep' ? 'swept' : 'sent');
   setState((s) => {
     const recents = [...recipients.map((address) => ({ chain: plan.chain, address, label: meta.label, lastUsed: Date.now() })), ...s.recents.filter((r) => !(r.chain === plan.chain && recipients.includes(r.address)))].slice(0, 30);
-    return { pending: [pending, ...s.pending], recents: kind === 'swept' || kind === 'shared' ? s.recents : recents };
+    // Spending a pledged coin voids the pledge.
+    const gone = new Set(pending.spent);
+    const pledges = s.pledges.filter((p) => {
+      const d = p.accountId === account.id ? decodePledge(b64url.dec(p.wire)) : null;
+      return !d || !gone.has(`${d.txid}:${d.vout}`);
+    });
+    return { pledges, pending: [pending, ...s.pending], recents: kind === 'swept' || kind === 'shared' ? s.recents : recents };
   });
   logEvent({
     accountId: account.id, kind, chain: plan.chain, txid, amount: plan.sent,
@@ -489,12 +545,12 @@ export async function sendPlan(plan: TxPlan, meta: SendMeta = {}): Promise<strin
 
 /* ---------------- sessions ---------------- */
 
-export function createSession(input: { label: string; chain: ChainId; budget: number; perPayment: number; durationMs: number; allow: string[]; origin: string | null }): Session {
+export function createSession(input: { label: string; chain: ChainId; budget: number; perPayment: number; durationMs: number; allow: string[]; origin: string | null; near?: Session['near'] }): Session {
   const account = requireActive();
   const s: Session = {
     id: uid(), accountId: account.id, label: input.label.trim().slice(0, 60) || 'Session', origin: input.origin, chain: input.chain,
     createdAt: Date.now(), expiresAt: Date.now() + input.durationMs, budget: input.budget, spent: 0, perPayment: Math.min(input.perPayment, input.budget),
-    allow: input.allow.map((a) => a.trim()).filter(Boolean), revoked: false, payments: 0,
+    allow: input.allow.map((a) => a.trim()).filter(Boolean), revoked: false, payments: 0, ...(input.near ? { near: input.near } : {}),
   };
   setState((st) => ({ sessions: [s, ...st.sessions].slice(0, 40) }));
   logEvent({ accountId: account.id, kind: 'session', chain: s.chain, text: `Session started: ${s.label}` });
@@ -510,19 +566,25 @@ export function endSession(id: string): void {
  * is outside the session's scope; the caller then falls back to the normal flow.
  */
 export async function payWithSession(sessionId: string, to: string, amount: number, origin: string | null): Promise<string> {
+  return spendUnderSession(sessionId, to, amount, origin, (plan, s) => sendPlan(plan, { accountId: s.accountId, label: `${s.label} (session)` }));
+}
+
+/** Builds a payment, checks it against a session and hands the signed plan to `send`. Gives the budget back when that fails. */
+export async function spendUnderSession<T>(sessionId: string, to: string, amount: number, origin: string | null, send: (plan: TxPlan, s: Session) => Promise<T>): Promise<T> {
   const s = getState().sessions.find((x) => x.id === sessionId);
   if (!s) throw new Error('That session does not exist.');
-  const early = checkSession(s, { chain: s.chain, to, amount, origin }, 0);
+  const request = () => ({ chain: s.chain, to, amount, origin, present: !!s.near && !!personByKey(getState(), s.near.key) });
+  const early = checkSession(s, request(), 0);
   if (!early.ok) throw new Error(early.reason);
   await ensureFresh(s.accountId, s.chain);
   const plan = await planPayment({ chain: s.chain, to, amount, feeRate: feeRateFor(s.chain, 'normal', s.accountId), accountId: s.accountId });
   // Check again with the real fee, against the freshest copy of the session.
   const fresh = getState().sessions.find((x) => x.id === sessionId)!;
-  const verdict = checkSession(fresh, { chain: s.chain, to, amount, origin }, plan.fee);
+  const verdict = checkSession(fresh, request(), plan.fee);
   if (!verdict.ok) throw new Error(verdict.reason);
   setState((st) => ({ sessions: st.sessions.map((x) => (x.id === sessionId ? recordSessionSpend(x, amount, plan.fee) : x)) }));
   try {
-    return await sendPlan(plan, { accountId: s.accountId, label: `${s.label} (session)` });
+    return await send(plan, s);
   } catch (e) {
     // Not sent: give the budget back.
     setState((st) => ({ sessions: st.sessions.map((x) => (x.id === sessionId ? { ...x, spent: Math.max(0, x.spent - amount - plan.fee), payments: Math.max(0, x.payments - 1) } : x)) }));
@@ -532,7 +594,7 @@ export async function payWithSession(sessionId: string, to: string, amount: numb
 
 /* ---------------- encrypted notes ---------------- */
 
-function addNote(n: Omit<Note, 'id'>): void {
+export function addNote(n: Omit<Note, 'id'>): void {
   setState((s) => {
     if (s.notes.some((x) => x.sealed === n.sealed && x.accountId === n.accountId)) return {};
     return { notes: [{ ...n, id: uid() }, ...s.notes].slice(0, 500) };
@@ -568,18 +630,24 @@ export async function receiveLinkNote(payload: string): Promise<{ accountId: str
   return null;
 }
 
-/** Decrypts the notes of one conversation for display. */
+/** Decrypts the words of one conversation for display: notes by their id, exchanges as "give:<id>" or "ask:<id>". */
 export async function openThread(accountId: string, peer: string): Promise<Record<string, string>> {
   const notes = getState().notes.filter((n) => n.accountId === accountId && n.peer === peer);
+  const exchanges = getState().exchanges.filter((x) => x.accountId === accountId && x.peer === peer);
   const peerKey = hexToBytes(peer);
   const out: Record<string, string> = {};
   await withKey(accountId, (k) => {
     for (const n of notes) {
-      const plain = n.via === 'link' ? readLinkNote(k.priv, k.pub, peerKey, n.sealed) : openPaymentNote(k.priv, k.pub, peerKey, hexToBytes(n.sealed));
+      const plain = n.via === 'payment' ? openPaymentNote(k.priv, k.pub, peerKey, hexToBytes(n.sealed)) : readLinkNote(k.priv, k.pub, peerKey, n.sealed);
       out[n.id] = plain ?? '(this note could not be opened)';
     }
+    // Words that came with a payment or a request.
+    for (const x of exchanges) if (x.sealed) out[`${x.kind}:${x.id}`] = readLinkNote(k.priv, k.pub, peerKey, x.sealed) ?? '';
   });
-  if (notes.some((n) => !n.read)) setState((s) => ({ notes: s.notes.map((n) => (n.accountId === accountId && n.peer === peer ? { ...n, read: true } : n)) }));
+  const mine = (n: { accountId: string; peer: string }) => n.accountId === accountId && n.peer === peer;
+  if (notes.some((n) => !n.read) || exchanges.some((x) => !x.read)) {
+    setState((s) => ({ notes: s.notes.map((n) => (mine(n) && !n.read ? { ...n, read: true } : n)), exchanges: s.exchanges.map((x) => (mine(x) && !x.read ? { ...x, read: true } : x)) }));
+  }
   return out;
 }
 

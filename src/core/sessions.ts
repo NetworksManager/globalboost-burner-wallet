@@ -8,6 +8,10 @@
  * confirm flow. Games and apps ask for a session through the small SDK in
  * public/sdk/burner-connect.js; a person can also start one by hand for
  * rapid tipping.
+ *
+ * A session can also be tied to a person: then it only works while their
+ * burner is within reach of the local mesh, and pauses by itself when either
+ * side walks away. That makes it a running tab at a bar, a stall or a game.
  */
 import type { ChainId } from './networks';
 
@@ -30,6 +34,8 @@ export interface Session {
   allow: string[];
   revoked: boolean;
   payments: number;
+  /** Only while this burner is nearby. `key`: its Taproot output key, hex. */
+  near?: { key: string; name: string };
 }
 
 export interface SpendRequest {
@@ -37,6 +43,8 @@ export interface SpendRequest {
   to: string;
   amount: number;
   origin: string | null;
+  /** Whether the burner a session is tied to is within reach right now. */
+  present?: boolean;
 }
 
 export type SessionVerdict = { ok: true } | { ok: false; reason: string };
@@ -53,6 +61,7 @@ export function sessionRemaining(s: Session): number {
 export function checkSession(s: Session, r: SpendRequest, fee: number, now = Date.now()): SessionVerdict {
   if (s.revoked) return { ok: false, reason: 'This session was ended.' };
   if (now >= s.expiresAt) return { ok: false, reason: 'This session has expired.' };
+  if (s.near && !r.present) return { ok: false, reason: `This only works while ${s.near.name} is nearby.` };
   if (s.origin !== r.origin) return { ok: false, reason: 'This session belongs to another site.' };
   if (s.chain !== r.chain) return { ok: false, reason: 'This session is for another network.' };
   if (!Number.isSafeInteger(r.amount) || r.amount <= 0) return { ok: false, reason: 'The amount is not valid.' };

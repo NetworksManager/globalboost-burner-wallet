@@ -9,10 +9,11 @@
  * that session's limits. It never receives a key and cannot ask for anything
  * a session does not cover. See public/sdk/burner-connect.js for the other side.
  */
-import { addressesFor, hexToBytes, parseAddress } from '../core/keys';
+import { addressesFor, bytesToHex, hexToBytes, parseAddress, taprootKeyOfAddress } from '../core/keys';
 import { CHAIN_IDS, type ChainId } from '../core/networks';
 import { sessionActive } from '../core/sessions';
 import { createSession, payWithSession } from './actions';
+import { nameOf } from './nearby';
 import { activeAccount, getState } from './store';
 
 export interface SessionAsk {
@@ -24,6 +25,8 @@ export interface SessionAsk {
   perPayment: number;
   minutes: number;
   allow: string[];
+  /** Only while this burner is nearby: its Taproot output key. */
+  near?: { key: string; name: string };
 }
 
 type Listener = (ask: SessionAsk | null) => void;
@@ -51,7 +54,7 @@ export function answerSessionAsk(approve: boolean): void {
   if (!approve) return reply(source, ask.origin, ask.id, { error: 'The request was declined.' });
   const account = activeAccount(getState());
   if (!account) return reply(source, ask.origin, ask.id, { error: 'No burner.' });
-  const s = createSession({ label: ask.label, chain: ask.chain, budget: ask.budget, perPayment: ask.perPayment, durationMs: ask.minutes * 60_000, allow: ask.allow, origin: ask.origin });
+  const s = createSession({ label: ask.label, chain: ask.chain, budget: ask.budget, perPayment: ask.perPayment, durationMs: ask.minutes * 60_000, allow: ask.allow, origin: ask.origin, near: ask.near });
   reply(source, ask.origin, ask.id, { result: { sessionId: s.id, address: addressesFor(hexToBytes(account.pub), ask.chain).tr, chain: ask.chain, expiresAt: s.expiresAt, budget: s.budget, perPayment: s.perPayment } });
 }
 
@@ -79,7 +82,11 @@ async function handle(ev: MessageEvent): Promise<void> {
       const allow = asked.filter((a): a is string => typeof a === 'string' && !!parseAddress(a, chain)).slice(0, 20);
       if (!budget || !perPayment) throw new Error('A session needs a budget.');
       if (asked.length !== allow.length) throw new Error('The address list contains an address that is not valid.');
-      current = { ask: { id: m.id, origin, label: String(p.label ?? 'App').slice(0, 60), chain, budget, perPayment, minutes, allow }, source };
+      // `near` ties the session to a person at the table: the Taproot address of their burner.
+      const nearKey = typeof p.near === 'string' ? taprootKeyOfAddress(p.near) : null;
+      if (p.near !== undefined && !nearKey) throw new Error('`near` has to be the Taproot address of a burner.');
+      const near = nearKey ? { key: bytesToHex(nearKey), name: nameOf(bytesToHex(nearKey)) } : undefined;
+      current = { ask: { id: m.id, origin, label: String(p.label ?? 'App').slice(0, 60), chain, budget, perPayment, minutes, allow, near }, source };
       listener?.(current.ask);
       return;
     }

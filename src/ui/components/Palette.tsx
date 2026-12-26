@@ -1,6 +1,6 @@
 /** Command palette: every action and every burner, a few keystrokes away. */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Eye, Flame, Gem, Gift, HandCoins, KeyRound, Layers, ListOrdered, Lock, MessageSquareLock, Moon, Plus, RefreshCw, Settings, Timer, type LucideIcon } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Eye, Flame, Gem, Gift, HandCoins, KeyRound, Layers, ListOrdered, Lock, Moon, Droplets, Plus, Radio, RefreshCw, Settings, Timer, UsersRound, type LucideIcon } from 'lucide-react';
 import { createBurner, lock, refresh, switchBurner, updateSettings } from '../../state/actions';
 import { getState, useStore } from '../../state/store';
 import { go } from '../router';
@@ -22,7 +22,8 @@ export const SHORTCUTS: [string, string][] = [
   ['F', 'Add funds'],
   ['O', 'Ordinals'],
   ['A', 'Activity'],
-  ['N', 'Notes'],
+  ['N', 'People'],
+  ['W', 'Nearby'],
   ['B', 'Burners'],
   ['P', 'Privacy mode'],
   ['L', 'Lock'],
@@ -47,7 +48,9 @@ export function Palette({ onClose }: { onClose: () => void }) {
       { id: 'gb', label: 'GlobalBoost Ordinals', icon: Gem, keys: 'O', run: nav('/ordinals') },
       { id: 'btcord', label: 'Bitcoin Ordinals', icon: Gem, run: nav('/ordinals?c=btc') },
       { id: 'activity', label: 'Activity', icon: ListOrdered, keys: 'A', run: nav('/activity') },
-      { id: 'notes', label: 'Notes', hint: 'Encrypted, burner to burner', icon: MessageSquareLock, keys: 'N', run: nav('/notes') },
+      { id: 'nearby', label: 'Nearby', hint: 'Who is around', icon: Radio, keys: 'W', run: nav('/nearby') },
+      { id: 'notes', label: 'People', hint: 'Sealed notes, gives and asks', icon: UsersRound, keys: 'N', run: nav('/notes') },
+      { id: 'pools', label: 'Pools', hint: 'Fund something together', icon: Droplets, run: nav('/pools') },
       { id: 'sessions', label: 'Session keys', icon: Timer, run: nav('/sessions') },
       { id: 'share', label: 'Share a burner', icon: Gift, run: nav('/share') },
       { id: 'new', label: 'New burner', icon: Plus, run: () => void createBurner().then(() => go('/')) },

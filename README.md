@@ -10,6 +10,8 @@
   Open the page and a wallet is ready. No account, no seed phrase, no server of its own.
 </p>
 
+<p align="center"><a href="https://burner.globalboost.ai"><strong>burner.globalboost.ai</strong></a></p>
+
 GlobalBoost Burner is for small, frequent, low-stakes use: tipping, games, events, trading inscriptions. It makes a key
 in your browser on the first visit, keeps it encrypted there, signs there, and can be swept and destroyed when you are
 done with it.
@@ -61,18 +63,32 @@ non-exportable keys on secure origins.
 
 ### GitHub Pages
 
-`.github/workflows/pages.yml` tests, builds and publishes the wallet on every push to `main`. One-time setup: in the
-repository's **Settings > Pages**, set **Source** to **GitHub Actions**. The site then lives at
-`https://<owner>.github.io/<repository>/`, or at a custom domain set on the same page.
+`.github/workflows/pages.yml` tests, builds and publishes the wallet on every push to `main`. This repository publishes
+to **https://burner.globalboost.ai**.
 
-The wallet reads GlobalBoost data from your Ordpool server in the browser, so that server's `CORS_ORIGINS` has to allow
-the address the wallet is served from (the default `*` does).
+To publish your own copy:
+
+1. In the repository's **Settings > Pages**, set **Source** to **GitHub Actions**. The site then lives at
+   `https://<owner>.github.io/<repository>/`.
+2. For a domain of your own, enter it under **Custom domain** on the same page and save. Because the site is published
+   by a workflow, the domain is kept in that setting; a `CNAME` file in the repository would be ignored.
+3. At your DNS provider, add a `CNAME` record for the subdomain that points to `<owner>.github.io`.
+4. When GitHub has checked the record and issued the certificate, tick **Enforce HTTPS**.
+
+Add the domain on GitHub before you create the DNS record, and remove the DNS record if you ever take the site down. A
+record that points at GitHub Pages while no site claims the name can be claimed by someone else.
 
 **Give the wallet its own domain for real use.** Every project site of one GitHub account is served from the same
 origin, `https://<owner>.github.io`, and browser storage belongs to the origin. Another Pages site of the same account
-could therefore read this wallet's stored keys. The `github.io` address is fine for testing; for anything more, set a
-custom domain or subdomain that serves only the wallet. Storage does not follow the wallet to a new address, so back up
-or sweep your burners before you move it.
+could therefore read this wallet's stored keys. The `github.io` address is fine for testing; for anything more, use a
+domain or subdomain that serves only the wallet.
+
+**Burners stay with the address they were made at.** Storage does not follow the wallet to a new address, and once a
+custom domain is set the `github.io` address redirects to it. Sweep or back up your burners before you change the
+address.
+
+The wallet reads GlobalBoost data from your Ordpool server in the browser, so that server's `CORS_ORIGINS` has to allow
+the address the wallet is served from (the default `*` does).
 
 ## Architecture
 

@@ -1,10 +1,17 @@
-/** Picks the provider for a chain from the current settings (live servers or demo data). */
-import type { ChainId } from '../core/networks';
+/** Picks the provider or adapter for a network from the current settings (live servers or demo data). */
+import { isEvm, isUtxo, NETS, type NetId } from '../core/assets';
+import type { ChainId, UtxoChainId } from '../core/networks';
 import { getState } from '../state/store';
+import type { ChainAdapter } from './adapter';
 import { bitcoinProvider } from './bitcoin';
 import { demoProvider } from './demo';
+import { demoAdapter } from './demo-multi';
+import { NET_ENDPOINTS, type EndpointKey } from './endpoints';
+import { evmAdapter } from './evm';
 import { ordpoolProvider } from './ordpool';
 import type { ChainProvider } from './types';
+import { blockbookProvider, esploraProvider, utxoAdapter } from './utxo';
+import { watchAdapter } from './watch';
 
 const cache = new Map<string, ChainProvider>();
 
@@ -17,4 +24,41 @@ export function providerFor(chain: ChainId): ChainProvider {
     cache.set(key, p);
   }
   return p;
+}
+
+/* ---------------- every network, behind one interface ---------------- */
+
+/** Servers the owner set for the newer networks, by key. Filled by state/multi.ts; empty means the defaults. */
+let overrides: Partial<Record<EndpointKey, string>> = {};
+export function setNetEndpoints(e: Partial<Record<EndpointKey, string>>): void {
+  overrides = e;
+  adapters.clear();
+}
+export const endpointOf = (k: EndpointKey): string => overrides[k]?.trim() || NET_ENDPOINTS[k];
+
+const adapters = new Map<string, ChainAdapter>();
+
+/** The provider for any Bitcoin-style chain. Litecoin and Dogecoin read an Esplora API when the URL ends in /api, a Blockbook server otherwise. */
+export function utxoProviderFor<C extends UtxoChainId>(chain: C): ChainProvider<C> {
+  if (chain === 'bsty' || chain === 'btc') return providerFor(chain) as unknown as ChainProvider<C>;
+  const url = endpointOf(chain);
+  return /\/api\/?$/.test(url) ? esploraProvider(chain, url) : blockbookProvider(chain, url);
+}
+
+/**
+ * The adapter for a network. `pubOf` lets a Bitcoin-style adapter expand one of
+ * the burner's own addresses to all its address types; it is the burner's
+ * public key, never anything secret.
+ */
+export function adapterFor(net: NetId, pubOf: (address: string) => Uint8Array | null = () => null): ChainAdapter {
+  const demo = getState().settings.demo;
+  // Bitcoin-style adapters close over the public key they were made for, so they are not shared.
+  if (isUtxo(net) && !(demo && net !== 'bsty' && net !== 'btc')) return utxoAdapter(utxoProviderFor(net), pubOf);
+  const key = demo ? `demo:${net}` : `${net}:${net === 'xmr' ? '' : endpointOf(net as EndpointKey)}`;
+  let a = adapters.get(key);
+  if (!a) {
+    a = demo ? demoAdapter(net) : isEvm(net) ? evmAdapter(net, endpointOf(net), { ipfsGateway: endpointOf('ipfs') }) : watchAdapter(net, NETS[net].level === 'watch' ? endpointOf(net as EndpointKey) : '');
+    adapters.set(key, a);
+  }
+  return a;
 }

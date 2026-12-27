@@ -6,7 +6,7 @@ import * as btc from '@scure/btc-signer';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { createBase58check, hex } from '@scure/base';
-import { CHAINS, CHAIN_IDS, type AddrType, type ChainId } from './networks';
+import { CHAINS, CHAIN_IDS, type AddrType, type ChainId, type UtxoChainId } from './networks';
 
 const base58check = createBase58check(sha256);
 
@@ -32,7 +32,7 @@ export function publicKey(priv: Uint8Array): Uint8Array {
 }
 
 /** The three addresses one key has on a chain. Taproot is the default everywhere in the app. */
-export function addressesFor(pub: Uint8Array, chain: ChainId): KeyAddresses {
+export function addressesFor(pub: Uint8Array, chain: UtxoChainId): KeyAddresses {
   const net = CHAINS[chain].net;
   return {
     tr: btc.p2tr(pub.slice(1), undefined, net).address!,
@@ -41,13 +41,21 @@ export function addressesFor(pub: Uint8Array, chain: ChainId): KeyAddresses {
   };
 }
 
-export function watchList(pub: Uint8Array, chain: ChainId): WatchAddress[] {
+/** The addresses to watch on a chain: only the types that chain has (Dogecoin has one). */
+export function watchList(pub: Uint8Array, chain: UtxoChainId): WatchAddress[] {
   const a = addressesFor(pub, chain);
-  return [
+  const all: WatchAddress[] = [
     { address: a.tr, type: 'tr' },
     { address: a.wpkh, type: 'wpkh' },
     { address: a.pkh, type: 'pkh' },
   ];
+  return all.filter((w) => CHAINS[chain].types.includes(w.type));
+}
+
+/** The address a chain shows first and sends its change to: Taproot at home, SegWit on Litecoin, D... on Dogecoin. */
+export function defaultAddress(pub: Uint8Array, chain: UtxoChainId): WatchAddress {
+  const type = CHAINS[chain].types[0];
+  return { address: addressesFor(pub, chain)[type], type };
 }
 
 /** The x-only Taproot output key (the 32 bytes inside a bc1p / gb1p address). */
@@ -55,7 +63,7 @@ export function taprootOutputKey(pub: Uint8Array): Uint8Array {
   return btc.p2tr(pub.slice(1)).tweakedPubkey;
 }
 
-export function toWif(priv: Uint8Array, chain: ChainId = 'bsty'): string {
+export function toWif(priv: Uint8Array, chain: UtxoChainId = 'bsty'): string {
   return btc.WIF(CHAINS[chain].net).encode(priv);
 }
 
@@ -90,18 +98,20 @@ function checked(priv: Uint8Array): Uint8Array {
   return priv;
 }
 
-export interface ParsedAddress {
-  chain: ChainId;
+export interface ParsedAddress<C extends UtxoChainId = ChainId> {
+  chain: C;
   type: AddrType | 'sh' | 'wsh' | 'unknown';
   script: Uint8Array;
 }
 
 /** Decodes an address on one chain. Returns null when it is not valid there. */
-export function parseAddress(address: string, chain: ChainId): ParsedAddress | null {
+export function parseAddress<C extends UtxoChainId>(address: string, chain: C): ParsedAddress<C> | null {
   try {
     const decoded = btc.Address(CHAINS[chain].net).decode(address.trim());
     const script = btc.OutScript.encode(decoded);
     const type = (['tr', 'wpkh', 'pkh', 'sh', 'wsh'] as const).find((t) => t === decoded.type) ?? 'unknown';
+    // A chain without SegWit has no bech32 addresses, whatever prefix a string carries.
+    if (!CHAINS[chain].types.includes('wpkh') && (type === 'tr' || type === 'wpkh' || type === 'wsh')) return null;
     return { chain, type, script };
   } catch {
     return null;

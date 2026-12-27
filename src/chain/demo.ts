@@ -222,6 +222,9 @@ export function demoProvider(chain: ChainId): ChainProvider {
     async getRawTx() {
       throw new Error('Demo data has no raw transactions.');
     },
+    async getTipHeight() {
+      return 862_700;
+    },
     async getTx(txid) {
       return { txid, confirmed: true, time: now(), inputs: [], outputs: [] };
     },

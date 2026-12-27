@@ -2,7 +2,7 @@
  * Sweep and burn: send what is left to a cold wallet, then destroy the key.
  * The burn only unlocks once the burner is empty, or after typing its name.
  */
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Check, Flame, Snowflake } from 'lucide-react';
 import { formatCoin } from '../../core/format';
 import { parseAddress } from '../../core/keys';
@@ -14,6 +14,8 @@ import { BurnFx } from '../components/BurnFx';
 import { AddressInput } from '../components/inputs';
 import { TxPreview } from '../components/TxPreview';
 import { Banner, ChainChip, HoldButton, PageHead, Spinner, Switch } from '../components/ui';
+import { asset, NETS, type AssetDef } from '../../core/assets';
+import { useMulti } from '../../state/multi';
 import { useAccount, useChain, useTotals } from '../hooks';
 import { go } from '../router';
 
@@ -83,6 +85,10 @@ export function Burn() {
   const [typed, setTyped] = useState('');
   const [burning, setBurning] = useState<string | null>(null);
   const [, bump] = useState(0);
+  // The same key also holds whatever sits on the other networks, and is the only one that can finish an open swap.
+  const held = useMulti((m) => (account ? m.balances[account.id] : undefined));
+  const elsewhere = useMemo(() => Object.entries(held ?? {}).filter(([, b]) => BigInt(b.amount) > 0n).map(([id]) => asset(id)).filter((a): a is AssetDef => !!a), [held]);
+  const swapping = useMulti((m) => m.swaps.filter((r) => r.accountId === account?.id && r.last?.do !== 'stop' && r.txs.some((t) => t.what === 'lock')).length);
   if (!account && !burning) {
     return (
       <div className="empty" style={{ paddingTop: '16vh' }}>
@@ -94,7 +100,8 @@ export function Burn() {
   }
 
   const left = bsty.total + btc.total;
-  const unlocked = (left === 0 && promised === 0) || typed.trim().toLowerCase() === account?.name.toLowerCase();
+  const clean = left === 0 && promised === 0 && elsewhere.length === 0 && swapping === 0;
+  const unlocked = clean || typed.trim().toLowerCase() === account?.name.toLowerCase();
 
   const burn = async () => {
     if (!account) return;
@@ -128,7 +135,17 @@ export function Burn() {
             {promised} payment{promised === 1 ? ' is' : 's are'} still waiting for a connection. Anything on its way to this burner would arrive at a key that no longer exists. Go online and let {promised === 1 ? 'it' : 'them'} settle first.
           </Banner>
         )}
-        {left > 0 || promised > 0 ? (
+        {swapping > 0 && (
+          <Banner kind="bad">
+            {swapping === 1 ? 'A swap of this burner still has' : `${swapping} swaps of this burner still have`} something locked. Only this burner's key can collect it or take it back. Let {swapping === 1 ? 'it' : 'them'} end first: <button className="linkbtn" onClick={() => go('/swap')}>see swaps</button>
+          </Banner>
+        )}
+        {elsewhere.length > 0 && (
+          <Banner kind="bad">
+            This burner also holds {[...new Set(elsewhere.map((a) => `${a.ticker} on ${NETS[a.net].name}`))].slice(0, 6).join(', ')}{elsewhere.length > 6 ? ' and more' : ''}. Burning destroys the key for those too. Move them out or save their keys first: <button className="linkbtn" onClick={() => go('/assets')}>all networks</button>
+          </Banner>
+        )}
+        {!clean ? (
           <>
             {left > 0 && <Banner kind="bad">
               This burner still holds {bsty.total > 0 ? `${formatCoin(bsty.total)} BSTY` : ''}{bsty.total > 0 && btc.total > 0 ? ' and ' : ''}{btc.total > 0 ? `${formatCoin(btc.total)} BTC` : ''}. Burning now loses it for good. Sweep first, or wait for your sweep to confirm.

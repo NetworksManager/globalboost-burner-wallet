@@ -3,7 +3,7 @@
  * only read public data and relay transactions that are already signed.
  */
 import type { WatchAddress } from '../core/keys';
-import type { AddrType, ChainId } from '../core/networks';
+import type { AddrType, ChainId, UtxoChainId } from '../core/networks';
 import type { InscriptionKind, Trait } from '../core/inscriptions';
 import type { Utxo } from '../core/tx';
 
@@ -18,8 +18,8 @@ export interface AddressBalance {
   inscriptionCount?: number;
 }
 
-export interface HistoryItem {
-  chain: ChainId;
+export interface HistoryItem<C extends UtxoChainId = ChainId> {
+  chain: C;
   txid: string;
   /** Unix seconds: block time, or when it was first seen. */
   time: number | null;
@@ -42,8 +42,8 @@ export interface FeeRates {
   min: number;
 }
 
-export interface InscriptionCard {
-  chain: ChainId;
+export interface InscriptionCard<C extends UtxoChainId = ChainId> {
+  chain: C;
   id: string;
   number: number | null;
   contentType: string | null;
@@ -58,7 +58,7 @@ export interface InscriptionCard {
   title: string | null;
 }
 
-export interface InscriptionDetail extends InscriptionCard {
+export interface InscriptionDetail<C extends UtxoChainId = ChainId> extends InscriptionCard<C> {
   genesisTxid: string | null;
   genesisFee: number | null;
   metadata: unknown;
@@ -104,19 +104,21 @@ export interface ProviderStatus {
   note?: string;
 }
 
-export interface ChainProvider {
-  chain: ChainId;
+export interface ChainProvider<C extends UtxoChainId = ChainId> {
+  chain: C;
   getBalances(watch: WatchAddress[]): Promise<AddressBalance[]>;
   /** Unspent coins, each marked with what it carries and whether it is held back. */
   getUtxos(watch: WatchAddress[], ownPending: Set<string>): Promise<{ utxos: Utxo[]; status: ProviderStatus }>;
-  getHistory(watch: WatchAddress[]): Promise<HistoryItem[]>;
+  getHistory(watch: WatchAddress[]): Promise<HistoryItem<C>[]>;
   getFees(): Promise<FeeRates>;
   getRawTx(txid: string): Promise<string>;
+  /** Height of the newest block. With a transaction's own height it gives its confirmations. */
+  getTipHeight(): Promise<number>;
   getTx(txid: string): Promise<TxDetail>;
   /** Relays a signed transaction. Returns its id. */
   broadcast(hex: string): Promise<string>;
-  getInscriptions(watch: WatchAddress[], search?: string): Promise<InscriptionCard[]>;
-  getInscription(id: string): Promise<InscriptionDetail>;
+  getInscriptions(watch: WatchAddress[], search?: string): Promise<InscriptionCard<C>[]>;
+  getInscription(id: string): Promise<InscriptionDetail<C>>;
   getTransfers(id: string): Promise<InscriptionTransfer[] | null>;
   /** URL of the raw content. Never executed by the wallet: shown as an image or in a sandbox. */
   contentUrl(id: string): string;

@@ -165,6 +165,7 @@ export function ordpoolProvider(baseUrl: string): ChainProvider {
     },
 
     getRawTx: (txid) => getText(api(`/tx/${txid}/hex`)).then((t) => t.trim()),
+    getTipHeight: () => getText(api('/blocks/tip/height')).then((t) => Number(t.trim())),
 
     async getTx(txid): Promise<TxDetail> {
       const t = await getJson<{

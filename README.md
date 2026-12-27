@@ -24,6 +24,9 @@ passes from phone to phone over Bluetooth and settles when anybody in the chain 
 It holds **GlobalBoost (BSTY)**, **Bitcoin**, **GlobalBoost Ordinals** and **Bitcoin Ordinals**. The key is made in your
 browser, stays there encrypted, and can be swept and destroyed when you are done with it.
 
+The same burner now has an address on fifteen more networks, and can **swap with one other person across chains with
+nobody in the middle**: coins, tokens, inscriptions and NFTs. See [Every network, one burner](#every-network-one-burner).
+
 ## With the people around you
 
 | | |
@@ -57,6 +60,53 @@ between them, or a code. A small companion app that removes this limit is on the
   burner to an event and sweep it afterwards. The Nearby screen offers that with one tap.
 - **Your burner's name is visible to everybody in radio range.** Do not put your real name in it.
 
+## Every network, one burner
+
+One key in the browser, an address everywhere. Each network says how far the wallet goes on it, in the same words the
+app uses.
+
+| | Networks | What the wallet does there |
+|---|---|---|
+| **Send, receive and swap** | GlobalBoost, Bitcoin, Litecoin, Dogecoin, Ethereum, BNB Smart Chain, Avalanche, Hyperliquid (HyperEVM), Hedera | Balances, sending with a full preview, and swaps. On the EVM networks also USDT, USDC, LINK, UNI, AAVE, PEPE, SHIB, CAKE and NFTs (ERC-721, ERC-1155). |
+| **Receive and watch** | Solana, Tron, XRP Ledger, Stellar, NEAR, Sui, Zcash (transparent) | An address and a live balance, USDT and USDC included where they live. Sending is not built yet. |
+| **Receive only** | Monero | An address. Monero hides balances by design. |
+
+On every one of them the key can be shown in the form that network's own wallets import, so nothing you receive
+depends on this page.
+
+There is still no seed phrase. GlobalBoost, Bitcoin, Litecoin and Dogecoin use the burner's key itself; every other
+family gets a key derived from it, separate from the rest. Backups did not change.
+
+### Swaps with nobody in the middle
+
+| | |
+|---|---|
+| **What** | Trade with one other person across two chains: BSTY for ETH, Dogecoin for USDT, a GlobalBoost inscription for an Ethereum NFT. |
+| **How** | You each lock your side on your own chain. One secret opens both locks. Either both sides get what they agreed, or both get their own back after a set time. No custodian, no order book, no server. |
+| **Making one** | Create an offer and send it as a link or a QR code. The other person takes it and sends an answer back. From then on everything is read from the two chains: a closed tab loses nothing. |
+| **Preview first** | Your lock is built and signed, then shown in full next to both sides of the swap and both refund times. Holding the button sends exactly that. |
+| **Inscriptions stay whole** | An inscription goes into the lock first in and first out, with a reserve behind it that pays for moving it on. It keeps its position from your coin, through the lock, to whoever ends up with it. |
+| **NFTs** | Locked in one transaction, with no approval left behind. |
+| **The lock contract** | On EVM networks a small contract with no owner, no fee and no upgrade holds each side. The wallet checks the code at its address before trusting it. |
+
+To our knowledge this is the first browser burner wallet, with no seed phrase and nothing to install, that swaps
+inscriptions for NFTs on another chain by hash-timelock. Trustless swaps in a browser are older than that: Komodo and
+Liquality did them years ago, and the design here stands on theirs.
+
+**Read this before you use it:**
+
+- **It has not run on a live network yet.** Everything above passes its tests against chains that run in memory, and the
+  lock contract has not been deployed or reviewed by anyone outside. Treat it as a preview until
+  [the list in docs/UNIVERSAL.md](docs/UNIVERSAL.md#9-before-real-use) is done.
+- **Being away can cost you.** If you took an offer and the other side has collected, your wallet must be opened again
+  before their refund time (twelve hours by default) to collect yours. The app shows the time. Nothing can press the
+  button for a browser that is closed.
+- **Both locks carry the same hash**, so anybody can match the two halves of a swap across the two chains.
+- **Monero and shielded Zcash cannot be swapped this way.** They have no scripts. What it would take is written down
+  in the same document.
+
+Everything about how it works, what was checked and what was not: **[docs/UNIVERSAL.md](docs/UNIVERSAL.md)**.
+
 ## The wallet underneath
 
 | | |
@@ -87,6 +137,7 @@ npm run dev          # http://localhost:5173, live servers
 npm run dev:demo     # made-up balances, inscriptions and people, no network
 npm test             # unit tests
 npm run build        # type check, then a static build in dist/
+npm run contracts    # recompile the swap lock contract and rewrite its artifact
 ```
 
 Node.js 20 or newer.
@@ -152,6 +203,8 @@ mesh, the protocol, pools and the threat model are explained in **[ARCHITECTURE.
 │  src/mesh          Bitchat's protocol over Bluetooth, WebRTC, app     │
 │     │                                                                 │
 │  src/core          keys.ts       key generation, addresses, WIF       │
+│     │              derive.ts     one secret, a key per chain family   │
+│     │              swap/         offers, the two locks, what is next  │
 │     │              vault.ts      encrypted storage, PIN, backups      │
 │     │              tx.ts         build, sign, preview (TxPlan)        │
 │     │              messaging.ts  encrypted notes                      │
@@ -161,6 +214,8 @@ mesh, the protocol, pools and the threat model are explained in **[ARCHITECTURE.
 │  src/chain         ordpool.ts   GlobalBoost  (Ordpool GlobalBoost)    │
 │                    bitcoin.ts   Bitcoin      (Esplora + ord server)   │
 │                    demo.ts      demo data, no network                 │
+│                    adapter.ts   one interface for every network       │
+│                    utxo.ts, evm.ts, watch.ts   the other networks     │
 └────────────────────────────┬──────────────────────────────────────────┘
                              │ public data in, signed transactions out
               ┌──────────────┴───────────────┐
@@ -207,6 +262,10 @@ There is no analytics, no cookies and no third-party script.
 | GlobalBoost | `https://ordpool.globalboost.ai` | balances, coins and the inscriptions they carry, history, fees, broadcast, GlobalBoost Ordinals and their metadata |
 | Bitcoin | `https://mempool.space/api` (any Esplora API) | balances, coins, history, fees, broadcast |
 | Bitcoin Ordinals | `https://ordinals.com` (any ord server with its JSON API) | inscriptions, and what each coin carries |
+
+The other networks each use one public, key-free server (an Esplora API or Blockbook for Litecoin and Dogecoin, plain
+JSON-RPC for the EVM networks, one read each for the rest). The defaults are in `src/chain/endpoints.ts`, and each can
+be replaced in Settings.
 
 All three can be changed in Settings. Network parameters for GlobalBoost (address prefixes `gb1`, `X`/`Y`, WIF `0x80`)
 match GlobalBoost Core 25 and the other GlobalBoost wallets. The smallest unit of BSTY is a boost.

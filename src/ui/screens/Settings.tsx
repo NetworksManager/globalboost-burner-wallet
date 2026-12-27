@@ -6,6 +6,9 @@ import { parseAddress } from '../../core/keys';
 import { CHAIN_IDS, CHAINS, DEFAULT_ENDPOINTS, type ChainId } from '../../core/networks';
 import { isDemoBuild, setPin, updateSettings } from '../../state/actions';
 import { toast, useStore, type Settings as S } from '../../state/store';
+import { ENDPOINT_LABEL, NET_ENDPOINTS, type EndpointKey } from '../../chain/endpoints';
+import { EVM_NET_IDS, NETS } from '../../core/assets';
+import { saveEndpoints, useMulti } from '../../state/multi';
 import { PinPad } from '../components/PinPad';
 import { Banner, Field, PageHead, Segmented, Sheet, Switch } from '../components/ui';
 import { go, useRoute } from '../router';
@@ -182,6 +185,8 @@ export function Settings() {
         <Toggle label="Demo data" hint={isDemoBuild ? 'This is the preview build: it always uses demo data.' : 'Made-up balances and inscriptions, no network. For trying things out.'} checked={s.demo} onChange={(demo) => updateSettings({ demo })} disabled={isDemoBuild} />
       </section>
 
+      <NetServers />
+
       <section className="card stack">
         <h2 className="h2">App</h2>
         {standalone ? (
@@ -203,5 +208,37 @@ export function Settings() {
 
       {pinOpen && <PinFlow onClose={() => setPinOpen(false)} />}
     </div>
+  );
+}
+
+/** Servers for the networks beyond GlobalBoost and Bitcoin. All public and key-free; each can be your own. */
+function NetServers() {
+  const saved = useMulti((m) => m.endpoints);
+  const contracts = useMulti((m) => m.contracts);
+  const [draft, setDraft] = useState<Partial<Record<EndpointKey, string>>>({});
+  const keys = Object.keys(NET_ENDPOINTS) as EndpointKey[];
+  const value = (k: EndpointKey) => draft[k] ?? saved[k] ?? NET_ENDPOINTS[k];
+  const changed = keys.some((k) => draft[k] !== undefined && draft[k] !== (saved[k] ?? NET_ENDPOINTS[k]));
+  const valid = keys.every((k) => /^https:\/\/[^\s]+$/.test(value(k).trim()));
+  return (
+    <section className="card stack">
+      <h2 className="h2">Servers for the other networks</h2>
+      <p className="small muted">One public server per network, for balances and for relaying signed transactions. None of them gets a key. Each sees the address you ask about, so point any of them at a server of your own to keep that to yourself.</p>
+      <details>
+        <summary className="linkbtn">Show all {keys.length}</summary>
+        <div className="stack" style={{ marginTop: 12 }}>
+          {keys.map((k) => (
+            <Field key={k} label={ENDPOINT_LABEL[k]}><input className="input mono" autoCapitalize="none" spellCheck={false} value={value(k)} onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} /></Field>
+          ))}
+          {EVM_NET_IDS.filter((n) => contracts[n]).map((n) => (
+            <Field key={n} label={`Swap lock contract on ${NETS[n].name}`}><input className="input mono" readOnly value={contracts[n]} /></Field>
+          ))}
+        </div>
+      </details>
+      <div className="row wrap">
+        <button className="btn primary grow" disabled={!changed || !valid} onClick={() => (saveEndpoints(Object.fromEntries(keys.map((k) => [k, value(k).trim()]))), setDraft({}), toast('Servers saved', 'success'))}>Save servers</button>
+        <button className="btn" onClick={() => (saveEndpoints({}), setDraft({}))}><RotateCcw size={16} /> Defaults</button>
+      </div>
+    </section>
   );
 }

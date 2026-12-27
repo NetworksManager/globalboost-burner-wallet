@@ -186,6 +186,7 @@ export function bitcoinProvider(esploraUrl: string, ordUrl: string): ChainProvid
     },
 
     getRawTx: (txid) => getText(`${esplora}/tx/${txid}/hex`).then((t) => t.trim()),
+    getTipHeight: () => getText(`${esplora}/blocks/tip/height`).then((t) => Number(t.trim())),
 
     async getTx(txid): Promise<TxDetail> {
       const t = await getJson<EsploraTx>(`${esplora}/tx/${txid}`);

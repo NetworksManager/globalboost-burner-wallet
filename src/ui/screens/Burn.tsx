@@ -1,19 +1,25 @@
 /**
  * Sweep and burn: send what is left to a cold wallet, then destroy the key.
- * The burn only unlocks once the burner is empty, or after typing its name.
+ *
+ * The burn asks for the burner's name every time. The wallet can never vouch
+ * for an empty burner: Monero hides its balances from everyone, and any other
+ * server may be down on the day. A network it could not read is shown as that,
+ * never as empty.
  */
-import { useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Check, Flame, Snowflake } from 'lucide-react';
 import { formatCoin } from '../../core/format';
 import { parseAddress } from '../../core/keys';
 import { CHAIN_IDS, CHAINS, type ChainId } from '../../core/networks';
-import type { TxPlan } from '../../core/tx';
-import { burnBurner, createBurner, feeRateFor, planSweep, sendPlan, updateSettings } from '../../state/actions';
+import { carriesOrMay, type TxPlan } from '../../core/tx';
+import { burnBurner, createBurner, feeRateFor, planSweep, refresh, sendPlan, updateSettings } from '../../state/actions';
 import { useStore } from '../../state/store';
 import { BurnFx } from '../components/BurnFx';
 import { AddressInput } from '../components/inputs';
 import { TxPreview } from '../components/TxPreview';
 import { Banner, ChainChip, HoldButton, PageHead, Spinner, Switch } from '../components/ui';
+import { asset, NETS, type AssetDef } from '../../core/assets';
+import { ensureProfile, refreshAllNets, unreadNets, useMulti, type Unread } from '../../state/multi';
 import { useAccount, useChain, useTotals } from '../hooks';
 import { go } from '../router';
 
@@ -27,10 +33,13 @@ function SweepChain({ chain, onSwept }: { chain: ChainId; onSwept: () => void })
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const c = CHAINS[chain];
-  const held = data.utxos.filter((u) => u.hold === 'inscription' || u.hold === 'runes' || u.hold === 'small');
+  const held = data.utxos.filter(carriesOrMay);
+  const unsure = held.some((u) => u.hold === 'small' || u.hold === 'unchecked');
   const waiting = data.utxos.filter((u) => u.hold === 'unconfirmed' || u.hold === 'immature');
   const pledged = data.utxos.filter((u) => u.hold === 'pledged');
   const nothing = totals.spendable === 0 && held.length === 0 && pledged.length === 0;
+  // Empty is something the chain says. Before it has, or when it could not be asked, there is nothing to say yet.
+  const known = data.updatedAt > 0 && !data.error;
   const valid = !!parseAddress(to.trim(), chain);
 
   const review = async () => {
@@ -50,16 +59,18 @@ function SweepChain({ chain, onSwept }: { chain: ChainId; onSwept: () => void })
     <section className="card stack">
       <div className="row between">
         <ChainChip chain={chain} />
-        <span className="num" style={{ fontSize: 'var(--t-lg)' }}>{formatCoin(totals.total)} {c.ticker}</span>
+        <span className="num" style={{ fontSize: 'var(--t-lg)' }}>{known || totals.total > 0 ? `${formatCoin(totals.total)} ${c.ticker}` : 'Not known'}</span>
       </div>
-      {nothing ? (
+      {nothing && !known ? (
+        <p className="small muted">{data.loading ? `Checking ${c.name}…` : `${c.name} could not be read just now, so nobody can say whether anything is left there.`}</p>
+      ) : nothing ? (
         <div className="row tight ok small"><Check size={16} /> Nothing left on {c.name}{waiting.length ? ', apart from coins still confirming' : ''}.</div>
       ) : (
         <>
           <AddressInput chain={chain} value={to} onChange={setTo} label={`Cold wallet (${c.name})`} recents={false} />
           {held.length > 0 && (
             <div className="row between">
-              <span className="small">Also move {held.length} inscription coin{held.length === 1 ? '' : 's'}</span>
+              <span className="small">Also move {held.length} coin{held.length === 1 ? '' : 's'} that {unsure ? 'may carry' : held.length === 1 ? 'carries' : 'carry'} an inscription</span>
               <Switch checked={withHeld} onChange={setWithHeld} label="Also move inscriptions" />
             </div>
           )}
@@ -74,6 +85,8 @@ function SweepChain({ chain, onSwept }: { chain: ChainId; onSwept: () => void })
   );
 }
 
+const names = (nets: Unread[]) => nets.map((u) => NETS[u.net].name).join(', ');
+
 export function Burn() {
   const account = useAccount();
   const bsty = useTotals('bsty');
@@ -83,6 +96,24 @@ export function Burn() {
   const [typed, setTyped] = useState('');
   const [burning, setBurning] = useState<string | null>(null);
   const [, bump] = useState(0);
+  // The same key also holds whatever sits on the other networks, and is the only one that can finish an open swap.
+  const held = useMulti((m) => (account ? m.balances[account.id] : undefined));
+  const elsewhere = useMemo(() => Object.entries(held ?? {}).filter(([, b]) => BigInt(b.amount) > 0n).map(([id]) => asset(id)).filter((a): a is AssetDef => !!a), [held]);
+  const nfts = useMulti((m) => (account ? (m.tracked[account.id]?.length ?? 0) : 0));
+  // What the other networks say is only worth something fresh: ask all of them when the screen opens.
+  const [checking, setChecking] = useState(false);
+  const id = account?.id;
+  const check = useCallback(() => {
+    if (!id) return;
+    setChecking(true);
+    void ensureProfile(id).then(() => Promise.all([refreshAllNets(id), refresh(id)])).catch(() => undefined).finally(() => setChecking(false));
+  }, [id]);
+  useEffect(check, [check]);
+  const multi = useMulti((m) => m);
+  const home = useStore((s) => (id ? s.data[id] : undefined));
+  const unread = useMemo(() => (id ? unreadNets(multi, id) : []), [multi, home, id]);
+  const silent = unread.filter((u) => u.why !== 'hidden');
+  const swapping = useMulti((m) => m.swaps.filter((r) => r.accountId === account?.id && r.last?.do !== 'stop' && r.txs.some((t) => t.what === 'lock')).length);
   if (!account && !burning) {
     return (
       <div className="empty" style={{ paddingTop: '16vh' }}>
@@ -94,7 +125,8 @@ export function Burn() {
   }
 
   const left = bsty.total + btc.total;
-  const unlocked = (left === 0 && promised === 0) || typed.trim().toLowerCase() === account?.name.toLowerCase();
+  const nothingSeen = left === 0 && promised === 0 && elsewhere.length === 0 && nfts === 0 && swapping === 0;
+  const unlocked = !!account && typed.trim().toLowerCase() === account.name.toLowerCase();
 
   const burn = async () => {
     if (!account) return;
@@ -128,19 +160,37 @@ export function Burn() {
             {promised} payment{promised === 1 ? ' is' : 's are'} still waiting for a connection. Anything on its way to this burner would arrive at a key that no longer exists. Go online and let {promised === 1 ? 'it' : 'them'} settle first.
           </Banner>
         )}
-        {left > 0 || promised > 0 ? (
-          <>
-            {left > 0 && <Banner kind="bad">
-              This burner still holds {bsty.total > 0 ? `${formatCoin(bsty.total)} BSTY` : ''}{bsty.total > 0 && btc.total > 0 ? ' and ' : ''}{btc.total > 0 ? `${formatCoin(btc.total)} BTC` : ''}. Burning now loses it for good. Sweep first, or wait for your sweep to confirm.
-            </Banner>}
-            <label className="field">
-              <span className="label">To burn anyway, type the burner's name</span>
-              <input className="input" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={account!.name} autoComplete="off" />
-            </label>
-          </>
-        ) : (
-          <p className="small muted">The burner is empty. Burning removes its key, history, sessions and notes from this browser.</p>
+        {swapping > 0 && (
+          <Banner kind="bad">
+            {swapping === 1 ? 'A swap of this burner still has' : `${swapping} swaps of this burner still have`} something locked. Only this burner's key can collect it or take it back. Let {swapping === 1 ? 'it' : 'them'} end first: <button className="linkbtn" onClick={() => go('/swap')}>see swaps</button>
+          </Banner>
         )}
+        {elsewhere.length > 0 && (
+          <Banner kind="bad">
+            This burner also holds {[...new Set(elsewhere.map((a) => `${a.ticker} on ${NETS[a.net].name}`))].slice(0, 6).join(', ')}{elsewhere.length > 6 ? ' and more' : ''}. Burning destroys the key for those too. Move them out or save their keys first: <button className="linkbtn" onClick={() => go('/assets')}>all networks</button>
+          </Banner>
+        )}
+        {nfts > 0 && (
+          <Banner kind="bad">
+            You added {nfts} NFT{nfts === 1 ? '' : 's'} to this burner. Unless {nfts === 1 ? 'it has' : 'they have'} moved since, burning loses {nfts === 1 ? 'it' : 'them'} too: <button className="linkbtn" onClick={() => go('/assets')}>all networks</button>
+          </Banner>
+        )}
+        {silent.length > 0 && (
+          <Banner kind="warn">
+            {checking ? <>Checking {names(silent)}…</> : <><b>Not known: {names(silent)}.</b> {silent.length === 1 ? 'It could' : 'These could'} not be read just now, so this burner may still hold something there. <button className="linkbtn" onClick={check}>Check again</button></>}
+          </Banner>
+        )}
+        {left > 0 && <Banner kind="bad">
+          This burner still holds {bsty.total > 0 ? `${formatCoin(bsty.total)} BSTY` : ''}{bsty.total > 0 && btc.total > 0 ? ' and ' : ''}{btc.total > 0 ? `${formatCoin(btc.total)} BTC` : ''}. Burning now loses it for good. Sweep first, or wait for your sweep to confirm.
+        </Banner>}
+        <p className="small muted">
+          {nothingSeen && silent.length === 0 && 'Every network this wallet can read is empty. '}
+          {names(unread.filter((u) => u.why === 'hidden'))} hides balances by design, and a token or NFT this wallet does not list is not seen either. If this burner may have received either, <button className="linkbtn" onClick={() => go('/assets')}>save that key first</button>. Burning removes the key, history, sessions and notes from this browser.
+        </p>
+        <label className="field">
+          <span className="label">{nothingSeen && silent.length === 0 ? "To burn, type the burner's name" : "To burn anyway, type the burner's name"}</span>
+          <input className="input" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={account!.name} autoComplete="off" />
+        </label>
         <HoldButton disabled={!unlocked} onConfirm={() => void burn()} ms={1400}>
           <Flame size={18} /> Hold to burn
         </HoldButton>

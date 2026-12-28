@@ -2,7 +2,8 @@
 
 This document explains how GlobalBoost Burner became a tool for people who are near each other, which decisions were
 made and why, what runs where, and where the limits are. The user-facing description is in [README.md](README.md); what
-comes next is in [ROADMAP.md](ROADMAP.md).
+comes next is in [ROADMAP.md](ROADMAP.md). The networks beyond GlobalBoost and Bitcoin, and swaps between chains, have
+a document of their own: [docs/UNIVERSAL.md](docs/UNIVERSAL.md).
 
 1. [The idea in one page](#1-the-idea-in-one-page)
 2. [The constraint that shaped everything](#2-the-constraint-that-shaped-everything)
@@ -361,7 +362,7 @@ The Android app was read to confirm behaviour (relay rules, write handling). No 
 
 **Checked:**
 
-- 110 automated tests. Among them: Bitchat's published wire-format vectors, the published Noise XX vectors, the official
+- 110 automated tests for what this document describes (267 in all, with the multi-chain layer). Among them: Bitchat's published wire-format vectors, the published Noise XX vectors, the official
   NIP-44 vector, and pool signatures against an independently written BIP341 hash.
 - The whole wallet in a room of six over three hops: meeting, giving, asking, tabs that respect limits and presence,
   chained offline payments that settle later, a pool that fills, going dark. One test watches the balance the entire time

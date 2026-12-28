@@ -16,6 +16,19 @@ Everything so far was tested against a model. Until this is done, treat Nearby a
 | Live chain, pocket money | A give, a pool with three people and a pledge taken back, on BSTY first, then Bitcoin. |
 | One hour visible, screen on | Battery use is written down, and the announce interval adjusted if needed. |
 
+## 1b. Try the other networks and swaps for real
+
+Like Nearby, the multi-chain layer and swaps were tested against models only. The full list, in order, is in
+[docs/UNIVERSAL.md, section 9](docs/UNIVERSAL.md#9-before-real-use).
+
+| Test | Done when |
+|---|---|
+| *All networks* with demo data off | Each default server answers from a browser, or has been replaced by one that does. |
+| The lock contract, reviewed | Someone who did not write it has read `contracts/BurnerHTLC.sol` and its tests. |
+| The lock contract, deployed | It is on each EVM network, and the addresses are in `SWAP_CONTRACTS`. |
+| A swap on test networks, both roles | BSTY for a test token, an inscription for a test NFT, and one swap left to refund on purpose. |
+| The same with pocket money | On GlobalBoost and one EVM network first. |
+
 ## 2. Before promoting it
 
 - **Fresh receive addresses.** Today a card shows your address, and with it your balance. Silent-payment style one-time
@@ -62,7 +75,25 @@ Two smaller steps on the way:
 - **Give an inscription** the same way as coins: press, hold, let go.
 - **Group rounds:** split a bill among the people you point at.
 
+## 5b. More networks, and quieter swaps
+
+How each family would lock is in [docs/UNIVERSAL.md, section 10](docs/UNIVERSAL.md#10-what-comes-next-family-by-family).
+
+- **Sending on Solana, Tron, the XRP Ledger, Stellar, NEAR and Sui**, then swaps on each: Tron with the same contract,
+  the XRP Ledger and Stellar with what their ledgers already have, the others with a small program.
+- **Offers over the mesh and Nostr**, signed by the burner, so a swap can start between two people in a room without a
+  link changing hands.
+- **A neighbour who collects for you.** Collecting on an EVM chain can be sent by anyone, and a Bitcoin-style collect
+  can be signed ahead of time. Somebody who is online could finish a swap for someone who is not.
+- **Swaps that leave no shared hash** on the Bitcoin family, with adaptor signatures. The same building block is what
+  Monero needs.
+- **Zcash transparent sending**, then unshield, swap, shield again, with the public hop said plainly.
+- **Sweep everything**: one flow that empties a burner on every network before it burns.
+- **Tip mode and session keys** on the other networks.
+
 ## 6. Housekeeping
+
+- Load the swap and multi-chain screens only when they are opened. They added about 45 kB compressed to the first visit.
 
 - Load the mesh code only when Nearby is opened. It would make the first visit lighter (now 266 kB compressed).
 - Keep the logo and rounded dots of the receive code only if real phones read it as well as a plain one. In a

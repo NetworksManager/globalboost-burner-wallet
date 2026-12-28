@@ -7,6 +7,7 @@ import { boot } from './state/actions';
 import { startConnect } from './state/connect';
 import { DEMO_BUILD, setState, toast } from './state/store';
 import { startEnergy } from './state/energy';
+import { startSwaps } from './state/swaps';
 import { startSync } from './state/sync';
 
 /**
@@ -34,6 +35,7 @@ function start(): void {
       startSync();
       startConnect();
       startEnergy();
+      startSwaps();
     })
     .catch((e: Error) => {
       setState({ phase: 'ready' });

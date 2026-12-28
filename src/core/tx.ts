@@ -17,8 +17,8 @@
  */
 import * as btc from '@scure/btc-signer';
 import { hex } from '@scure/base';
-import { addressesFor, parseAddress } from './keys';
-import { CHAINS, dustLimit, type AddrType, type ChainId } from './networks';
+import { defaultAddress, parseAddress, watchList } from './keys';
+import { CHAINS, dustLimit, type AddrType, type ChainId, type UtxoChainId } from './networks';
 import { formatCoin } from './format';
 
 export interface UtxoInscription {
@@ -28,8 +28,14 @@ export interface UtxoInscription {
   kind?: string;
 }
 
-/** 'pledged': promised to an energy pool (see energy/pool.ts). Spending it takes the pledge back. */
-export type HoldReason = 'inscription' | 'runes' | 'small' | 'immature' | 'unconfirmed' | 'pledged';
+/**
+ * 'pledged': promised to an energy pool (see energy/pool.ts). Spending it takes the pledge back.
+ * 'small' and 'unchecked': nobody could say whether the coin carries an inscription ('small' when it is also the size of postage).
+ */
+export type HoldReason = 'inscription' | 'runes' | 'small' | 'unchecked' | 'immature' | 'unconfirmed' | 'pledged';
+
+/** Coins held back because they carry something, or may. A sweep forwards them whole, one output each. */
+export const carriesOrMay = (u: Pick<Utxo, 'hold'>): boolean => u.hold === 'inscription' || u.hold === 'runes' || u.hold === 'small' || u.hold === 'unchecked';
 
 export interface Utxo {
   txid: string;
@@ -72,9 +78,10 @@ export interface PlanOutput {
   data?: string;
 }
 
-export interface TxPlan {
-  chain: ChainId;
-  kind: 'payment' | 'inscription' | 'sweep';
+export interface TxPlan<C extends UtxoChainId = ChainId> {
+  chain: C;
+  /** 'lock': the first half of a swap. It pays into a hash-timelock (see swap/htlc-utxo.ts). */
+  kind: 'payment' | 'inscription' | 'sweep' | 'lock';
   inputs: PlanInput[];
   outputs: PlanOutput[];
   fee: number;
@@ -124,7 +131,7 @@ export function spendableTotal(utxos: Utxo[]): number {
 
 /* ---------------- low level: assemble and sign ---------------- */
 
-function signTx(chain: ChainId, key: KeyPair, inputs: Utxo[], outputs: DraftOutput[], raw: Map<string, string>): btc.Transaction {
+function signTx(chain: UtxoChainId, key: KeyPair, inputs: Utxo[], outputs: DraftOutput[], raw: Map<string, string>): btc.Transaction {
   const net = CHAINS[chain].net;
   const xonly = key.pub.slice(1);
   const scripts = {
@@ -157,11 +164,15 @@ function signTx(chain: ChainId, key: KeyPair, inputs: Utxo[], outputs: DraftOutp
 
 const sum = (xs: { value: number }[]) => xs.reduce((n, x) => n + x.value, 0);
 
-/** ECDSA signatures vary by a byte; one extra unit per such input keeps the rate at or above target. */
-const cushion = (inputs: Utxo[]) => inputs.filter((u) => u.type !== 'tr').length;
+/**
+ * ECDSA signatures vary by a byte. Counting that byte for every such input (a
+ * whole virtual byte when legacy, a quarter in a witness) keeps the rate at or
+ * above target on every chain, also where a byte costs a thousand units.
+ */
+const cushion = (inputs: Utxo[]) => inputs.reduce((n, u) => n + (u.type === 'pkh' ? 1 : u.type === 'wpkh' ? 0.25 : 0), 0);
 
 function feeFor(tx: btc.Transaction, feeRate: number, inputs: Utxo[]): number {
-  return Math.ceil(tx.vsize * feeRate) + cushion(inputs);
+  return Math.ceil((tx.vsize + cushion(inputs)) * feeRate);
 }
 
 /**
@@ -169,7 +180,7 @@ function feeFor(tx: btc.Transaction, feeRate: number, inputs: Utxo[]): number {
  * inputs cannot cover the outputs and the fee.
  */
 function settle(
-  chain: ChainId,
+  chain: UtxoChainId,
   key: KeyPair,
   inputs: Utxo[],
   fixed: DraftOutput[],
@@ -179,7 +190,7 @@ function settle(
 ): { tx: btc.Transaction; outputs: DraftOutput[]; fee: number } | null {
   const available = sum(inputs) - sum(fixed);
   if (available < 0) return null;
-  const changeDust = dustLimit('tr');
+  const changeDust = dustLimit(CHAINS[chain].types[0], chain);
 
   // With change.
   const probe: DraftOutput[] = [...fixed, { address: changeAddress, value: changeDust, role: 'change' }];
@@ -198,8 +209,8 @@ function settle(
   return { tx: bare, outputs: fixed, fee: available };
 }
 
-function toPlan(
-  chain: ChainId,
+function toPlan<C extends UtxoChainId>(
+  chain: C,
   kind: TxPlan['kind'],
   key: KeyPair,
   inputs: Utxo[],
@@ -207,8 +218,8 @@ function toPlan(
   tx: btc.Transaction,
   feeRate: number,
   warnings: string[],
-): TxPlan {
-  const mine = new Set(Object.values(addressesFor(key.pub, chain)));
+): TxPlan<C> {
+  const mine = ownAddresses(key.pub, chain);
   const fee = Number(tx.fee);
   if (fee !== sum(inputs) - sum(outputs)) throw new TxError('Internal check failed: the fee does not add up. Nothing was sent.');
   const planOutputs: PlanOutput[] = outputs.map((o) => ({
@@ -242,17 +253,22 @@ async function loadRaw(inputs: Utxo[], getRawTx: RawTxFetcher): Promise<Map<stri
   return raw;
 }
 
-function requireAddress(address: string, chain: ChainId) {
+/** Every address this key has on the chain. */
+function ownAddresses(pub: Uint8Array, chain: UtxoChainId): Set<string> {
+  return new Set(watchList(pub, chain).map((w) => w.address));
+}
+
+function requireAddress(address: string, chain: UtxoChainId) {
   const parsed = parseAddress(address, chain);
   if (!parsed) throw new TxError(`That is not a ${CHAINS[chain].name} address.`, 'address');
   return parsed;
 }
 
-function checkRate(feeRate: number, chain: ChainId) {
+function checkRate(feeRate: number, chain: UtxoChainId) {
   if (!Number.isFinite(feeRate) || feeRate < CHAINS[chain].minFeeRate) {
     throw new TxError(`The fee rate must be at least ${CHAINS[chain].minFeeRate} ${CHAINS[chain].unit}/vB.`, 'fee');
   }
-  if (feeRate > 5000) throw new TxError('That fee rate is far too high.', 'fee');
+  if (feeRate > Math.max(5000, CHAINS[chain].minFeeRate * 50)) throw new TxError('That fee rate is far too high.', 'fee');
 }
 
 /** A data output carrying `payload` (an encrypted note). */
@@ -263,8 +279,8 @@ export function noteScript(payload: Uint8Array): Uint8Array {
 
 /* ---------------- payments ---------------- */
 
-export interface PaymentRequest {
-  chain: ChainId;
+export interface PaymentRequest<C extends UtxoChainId = ChainId> {
+  chain: C;
   key: KeyPair;
   utxos: Utxo[];
   to: string;
@@ -276,33 +292,36 @@ export interface PaymentRequest {
   getRawTx: RawTxFetcher;
 }
 
-export async function buildPayment(p: PaymentRequest): Promise<TxPlan> {
+export async function buildPayment<C extends UtxoChainId = ChainId>(p: PaymentRequest<C>): Promise<TxPlan<C>> {
   checkRate(p.feeRate, p.chain);
   const dest = requireAddress(p.to, p.chain);
   const coins = moneyCoins(p.utxos);
   const total = sum(coins);
-  const change = addressesFor(p.key.pub, p.chain).tr;
-  const mine = new Set(Object.values(addressesFor(p.key.pub, p.chain)));
+  const change = defaultAddress(p.key.pub, p.chain).address;
+  const mine = ownAddresses(p.key.pub, p.chain);
   const noteOut: DraftOutput[] = p.note ? [{ script: noteScript(p.note), data: p.note, value: 0, role: 'note' }] : [];
   const warnings: string[] = [];
   const ticker = CHAINS[p.chain].ticker;
   if (mine.has(p.to)) warnings.push('This address belongs to this burner. You are sending to yourself.');
-  if (total === 0) throw new TxError(`This burner has no ${ticker} it can spend yet.`, 'funds');
+  const waiting = sum(p.utxos.filter((u) => u.hold === 'unchecked'));
+  // Money that is there but not cleared yet: say so, or the balance on screen and the error contradict each other.
+  const why = waiting > 0 ? ` Another ${formatCoin(waiting)} ${ticker} is held back until the Ordinals server says it carries no inscription. Refresh to ask again.` : '';
+  if (total === 0) throw new TxError(`This burner has no ${ticker} it can spend yet.${why}`, 'funds');
 
   if (p.amount === 'max') {
     const raw = await loadRaw(coins, p.getRawTx);
     const probe = signTx(p.chain, p.key, coins, [{ address: p.to, value: total, role: 'recipient' }, ...noteOut], raw);
     const fee = feeFor(probe, p.feeRate, coins);
     const value = total - fee;
-    if (value < dustLimit(dest.type)) throw new TxError('The balance is too small to cover the network fee.', 'funds');
+    if (value < dustLimit(dest.type, p.chain)) throw new TxError('The balance is too small to cover the network fee.', 'funds');
     const outputs: DraftOutput[] = [{ address: p.to, value, role: 'recipient' }, ...noteOut];
     const tx = signTx(p.chain, p.key, coins, outputs, raw);
     return toPlan(p.chain, 'payment', p.key, coins, outputs, tx, p.feeRate, warnings);
   }
 
   if (!Number.isSafeInteger(p.amount) || p.amount <= 0) throw new TxError('Enter an amount.', 'amount');
-  if (p.amount < dustLimit(dest.type)) {
-    throw new TxError(`The smallest amount the network accepts for this address is ${dustLimit(dest.type)} ${CHAINS[p.chain].units}.`, 'amount');
+  if (p.amount < dustLimit(dest.type, p.chain)) {
+    throw new TxError(`The smallest amount the network accepts for this address is ${dustLimit(dest.type, p.chain)} ${CHAINS[p.chain].units}.`, 'amount');
   }
   const fixed: DraftOutput[] = [{ address: p.to, value: p.amount, role: 'recipient' }, ...noteOut];
   // Add coins, largest first, until the payment and its fee are covered.
@@ -318,15 +337,15 @@ export async function buildPayment(p: PaymentRequest): Promise<TxPlan> {
     }
   }
   if (total <= p.amount) {
-    throw new TxError(`Not enough ${ticker}. This burner can spend ${formatCoin(total)} ${ticker}, and the network fee comes out of that.`, 'funds');
+    throw new TxError(`Not enough ${ticker}. This burner can spend ${formatCoin(total)} ${ticker}, and the network fee comes out of that.${why}`, 'funds');
   }
   throw new TxError(`Not enough ${ticker} to cover the amount and the network fee. Try a smaller amount or send the maximum.`, 'funds');
 }
 
 /* ---------------- sending one inscription ---------------- */
 
-export interface InscriptionTransferRequest {
-  chain: ChainId;
+export interface InscriptionTransferRequest<C extends UtxoChainId = ChainId> {
+  chain: C;
   key: KeyPair;
   utxos: Utxo[];
   /** The coin that carries the inscription. */
@@ -336,10 +355,10 @@ export interface InscriptionTransferRequest {
   getRawTx: RawTxFetcher;
 }
 
-export async function buildInscriptionTransfer(p: InscriptionTransferRequest): Promise<TxPlan> {
+export async function buildInscriptionTransfer<C extends UtxoChainId = ChainId>(p: InscriptionTransferRequest<C>): Promise<TxPlan<C>> {
   checkRate(p.feeRate, p.chain);
   const dest = requireAddress(p.to, p.chain);
-  const change = addressesFor(p.key.pub, p.chain).tr;
+  const change = defaultAddress(p.key.pub, p.chain).address;
   const ids = p.coin.inscriptions.map((i) => i.id);
   const warnings: string[] = [];
   if (ids.length > 1) warnings.push(`This coin carries ${ids.length} inscriptions. They all move together.`);
@@ -364,7 +383,7 @@ export async function buildInscriptionTransfer(p: InscriptionTransferRequest): P
     const probe = signTx(p.chain, p.key, [p.coin], fixed, raw);
     const fee = feeFor(probe, p.feeRate, [p.coin]);
     const value = p.coin.value - fee;
-    if (value >= Math.max(dustLimit(dest.type), 330)) {
+    if (value >= Math.max(dustLimit(dest.type, p.chain), 330)) {
       const outputs: DraftOutput[] = [{ address: p.to, value, role: 'inscription', inscriptions: ids }];
       warnings.push('This burner has no other coins, so the fee is taken from the value that travels with the inscription.');
       return toPlan(p.chain, 'inscription', p.key, [p.coin], outputs, signTx(p.chain, p.key, [p.coin], outputs, raw), p.feeRate, warnings);
@@ -375,8 +394,8 @@ export async function buildInscriptionTransfer(p: InscriptionTransferRequest): P
 
 /* ---------------- sweep (before burning) ---------------- */
 
-export interface SweepRequest {
-  chain: ChainId;
+export interface SweepRequest<C extends UtxoChainId = ChainId> {
+  chain: C;
   key: KeyPair;
   utxos: Utxo[];
   /** Where the money goes. */
@@ -393,13 +412,14 @@ export interface SweepRequest {
  * an output of exactly its own value, in the same order, so inscriptions
  * arrive intact. All money coins follow and become one output, minus the fee.
  */
-export async function buildSweep(p: SweepRequest): Promise<TxPlan> {
+export async function buildSweep<C extends UtxoChainId = ChainId>(p: SweepRequest<C>): Promise<TxPlan<C>> {
   checkRate(p.feeRate, p.chain);
   const dest = requireAddress(p.to, p.chain);
   const ordTo = p.ordinalsTo || p.to;
   requireAddress(ordTo, p.chain);
   const ticker = CHAINS[p.chain].ticker;
-  const held = p.includeHeld ? p.utxos.filter((u) => u.hold === 'inscription' || u.hold === 'runes' || u.hold === 'small') : [];
+  const held = p.includeHeld ? p.utxos.filter(carriesOrMay) : [];
+  const unchecked = held.some((u) => u.hold === 'unchecked');
   const coins = moneyCoins(p.utxos);
   const inputs = [...held, ...coins];
   if (inputs.length === 0) throw new TxError(`There is nothing to sweep on ${CHAINS[p.chain].name}.`, 'funds');
@@ -407,15 +427,15 @@ export async function buildSweep(p: SweepRequest): Promise<TxPlan> {
   const heldOut: DraftOutput[] = held.map((u) => ({ address: ordTo, value: u.value, role: 'inscription', inscriptions: u.inscriptions.map((i) => i.id) }));
   const money = sum(coins);
   const warnings: string[] = [];
-  if (held.some((u) => u.hold === 'small')) {
-    warnings.push('Small coins that could not be checked for inscriptions are forwarded untouched, one output each.');
+  if (unchecked || held.some((u) => u.hold === 'small')) {
+    warnings.push(`${unchecked ? 'Coins' : 'Small coins'} that could not be checked for inscriptions are forwarded untouched, one output each.`);
   }
 
   // With a money output.
   if (money > 0) {
     const probe = signTx(p.chain, p.key, inputs, [...heldOut, { address: p.to, value: money, role: 'recipient' }], raw);
     const fee = feeFor(probe, p.feeRate, inputs);
-    if (money - fee >= dustLimit(dest.type)) {
+    if (money - fee >= dustLimit(dest.type, p.chain)) {
       const outputs: DraftOutput[] = [...heldOut, { address: p.to, value: money - fee, role: 'recipient' }];
       return toPlan(p.chain, 'sweep', p.key, inputs, outputs, signTx(p.chain, p.key, inputs, outputs, raw), p.feeRate, warnings);
     }
@@ -427,7 +447,55 @@ export async function buildSweep(p: SweepRequest): Promise<TxPlan> {
       warnings.push(`The remaining ${ticker} is smaller than the fee to move it, so it pays the fee.`);
       return toPlan(p.chain, 'sweep', p.key, inputs, heldOut, bare, p.feeRate, warnings);
     }
+    if (unchecked) throw new TxError(`The Ordinals server has not said yet what is on your coins, so none of them can pay the fee. Refresh and try again in a moment.`, 'funds');
     throw new TxError(`Not enough ${ticker} to pay the fee for moving ${held.length} held coin${held.length === 1 ? '' : 's'}. Add a little ${ticker}, or sweep without them.`, 'funds');
   }
   throw new TxError(`The ${ticker} left in this burner is smaller than the network fee to move it.`, 'funds');
+}
+
+/* ---------------- locking for a swap ---------------- */
+
+export interface LockRequest<C extends UtxoChainId = ChainId> {
+  chain: C;
+  key: KeyPair;
+  utxos: Utxo[];
+  /** Address of the hash-timelock, made by swap/htlc-utxo.ts from terms both sides agreed on. */
+  to: string;
+  /** Units the lock holds. With `carry`, this is the reserve behind the carried coin that later pays to move it out. */
+  amount: number;
+  /** A held coin that goes in first and out first, so what it carries lands in the lock at the same position. */
+  carry?: Utxo;
+  feeRate: number;
+  getRawTx: RawTxFetcher;
+}
+
+/**
+ * Pays into a hash-timelock. For coins this is a payment to the lock's address.
+ * For an inscription the carried coin is the first input and the lock is the
+ * first output, worth the whole coin plus a reserve: first in, first out, so
+ * every inscribed unit keeps its exact position, and the reserve sits behind
+ * them where the redeem or refund can spend it on the fee without touching one.
+ */
+export async function buildLock<C extends UtxoChainId = ChainId>(p: LockRequest<C>): Promise<TxPlan<C>> {
+  checkRate(p.feeRate, p.chain);
+  const dest = requireAddress(p.to, p.chain);
+  if (dest.type !== 'wsh' && dest.type !== 'sh') throw new TxError('A swap can only lock into a script address.', 'address');
+  if (!Number.isSafeInteger(p.amount) || p.amount <= 0) throw new TxError('Enter an amount.', 'amount');
+  const change = defaultAddress(p.key.pub, p.chain).address;
+  const ticker = CHAINS[p.chain].ticker;
+  const ids = p.carry ? p.carry.inscriptions.map((i) => i.id) : [];
+  const value = (p.carry?.value ?? 0) + p.amount;
+  if (value < dustLimit(dest.type, p.chain)) throw new TxError(`The smallest amount a lock can hold is ${dustLimit(dest.type, p.chain)} ${CHAINS[p.chain].units}.`, 'amount');
+  const fixed: DraftOutput[] = [{ address: p.to, value, role: p.carry ? 'inscription' : 'recipient', inscriptions: ids }];
+  const warnings = ['This locks into a swap. It comes back to you after the refund time if the other side does not complete.'];
+  if (ids.length > 1) warnings.push(`This coin carries ${ids.length} inscriptions. They all go into the lock together.`);
+  const coins = moneyCoins(p.utxos).filter((u) => !(p.carry && u.txid === p.carry.txid && u.vout === p.carry.vout));
+  for (let n = 1; n <= coins.length; n++) {
+    const inputs = [...(p.carry ? [p.carry] : []), ...coins.slice(0, n)];
+    if (sum(inputs) < value) continue;
+    const raw = await loadRaw(inputs, p.getRawTx);
+    const done = settle(p.chain, p.key, inputs, fixed, change, p.feeRate, raw);
+    if (done) return toPlan(p.chain, 'lock', p.key, inputs, done.outputs, done.tx, p.feeRate, warnings);
+  }
+  throw new TxError(`Not enough ${ticker} to fund the lock and its network fee.`, 'funds');
 }

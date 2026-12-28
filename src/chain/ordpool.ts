@@ -7,8 +7,8 @@
  */
 import { collectionOf, descriptionOf, kindOf, traitsOf, type InscriptionKind } from '../core/inscriptions';
 import type { Utxo } from '../core/tx';
-import { getJson, getText, post, pool, trimSlash } from './http';
-import type { AddressBalance, ChainProvider, FeeRates, HistoryItem, InscriptionCard, InscriptionDetail, InscriptionTransfer, TxDetail } from './types';
+import { getJson, getText, HttpError, post, pool, trimSlash } from './http';
+import type { AddressBalance, ChainProvider, FeeRates, HistoryItem, InscriptionCard, InscriptionDetail, InscriptionTransfer, TxDetail, Unspent } from './types';
 
 interface ApiAddress {
   balance: number;
@@ -159,22 +159,44 @@ export function ordpoolProvider(baseUrl: string): ChainProvider {
     },
 
     async getFees(): Promise<FeeRates> {
-      const f = await getJson<{ fastestFee: number; halfHourFee: number; economyFee: number; minimumFee: number }>(api('/fees/recommended'));
+      const f = await getJson<{ fastestFee: number; halfHourFee: number; economyFee: number; minimumFee: number }>(api('/fees/recommended'), { retry: 1 });
       const min = Math.max(1, num(f.minimumFee));
       return { fast: Math.max(min, num(f.fastestFee)), normal: Math.max(min, num(f.halfHourFee)), slow: Math.max(min, num(f.economyFee)), min };
     },
 
-    getRawTx: (txid) => getText(api(`/tx/${txid}/hex`)).then((t) => t.trim()),
+    getRawTx: (txid) => getText(api(`/tx/${txid}/hex`), { retry: 1 }).then((t) => t.trim()),
+    // Ordpool answers the newest block as JSON. The plain-number route of Esplora servers is not one of its own.
+    async getTipHeight() {
+      const { height } = await getJson<{ height?: number }>(api('/blocks/tip'), { retry: 1 });
+      if (!Number.isSafeInteger(height)) throw new HttpError('Ordpool did not say how tall the chain is.', 502);
+      return height as number;
+    },
+
+    async getUnspent(address) {
+      const out: Unspent[] = [];
+      for (let page = 0; page < 20; page++) {
+        const r = await getJson<{ total: number; utxos: ApiUtxo[] }>(api(`/address/${address}/utxo?limit=500&page=${page}`), { retry: 1 });
+        out.push(...r.utxos.map((u) => ({ txid: u.txid, vout: u.vout, value: num(u.value), height: u.height })));
+        if (out.length >= r.total || r.utxos.length === 0) break;
+      }
+      return out;
+    },
+
+    async getOutspend(txid, vout) {
+      const t = await getJson<{ vout: { spent?: { txid: string } | null }[] }>(api(`/tx/${txid}`), { retry: 1 });
+      return t.vout[vout]?.spent?.txid ?? null;
+    },
 
     async getTx(txid): Promise<TxDetail> {
       const t = await getJson<{
-        status: { confirmed: boolean; blockTime?: number; firstSeen?: number | null };
+        status: { confirmed: boolean; blockHeight?: number; blockTime?: number; firstSeen?: number | null };
         vin: { prevout?: { address: string | null; scriptHex: string; value: number } | null }[];
         vout: { address: string | null; scriptHex: string; value: number }[];
-      }>(api(`/tx/${txid}`));
+      }>(api(`/tx/${txid}`), { retry: 1 });
       return {
         txid,
         confirmed: !!t.status?.confirmed,
+        height: t.status?.blockHeight ?? null,
         time: t.status?.blockTime ?? t.status?.firstSeen ?? null,
         inputs: t.vin.map((i) => ({ address: i.prevout?.address ?? null, scriptHex: i.prevout?.scriptHex ?? null, value: i.prevout?.value ?? null })),
         outputs: t.vout.map((o) => ({ address: o.address, scriptHex: o.scriptHex, value: num(o.value) })),

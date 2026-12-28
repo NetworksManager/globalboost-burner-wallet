@@ -1,5 +1,5 @@
 /** More: everything that is not an everyday action. */
-import { ChevronRight, Command, Droplets, Flame, Gift, KeyRound, Layers, ListOrdered, Settings as Cog, Timer } from 'lucide-react';
+import { ArrowLeftRight, ChevronRight, Command, Droplets, Flame, Gift, Globe, KeyRound, Layers, ListOrdered, Settings as Cog, Timer } from 'lucide-react';
 import { sessionActive } from '../../core/sessions';
 import { useStore } from '../../state/store';
 import { go } from '../router';
@@ -10,7 +10,9 @@ export function More({ onPalette }: { onPalette: () => void }) {
   const count = useStore((s) => s.accounts.length);
   const live = sessions.filter((s) => s.accountId === activeId && sessionActive(s)).length;
   const items: [string, string, typeof Flame, string, string?][] = [
-    ['/activity', 'Activity', ListOrdered, 'Everything this burner did, on both chains'],
+    ['/assets', 'All networks', Globe, 'Litecoin, Dogecoin, Ethereum, Solana and the rest: one burner, an address on each'],
+    ['/swap', 'Swap', ArrowLeftRight, 'Trade across chains with one other person and nobody in the middle'],
+    ['/activity', 'Activity', ListOrdered, 'Everything this burner did on GlobalBoost and Bitcoin'],
     ['/pools', 'Pools', Droplets, 'Fund one goal together, all or nothing'],
     ['/sessions', 'Session keys', Timer, 'Let a game or tip mode pay inside limits you set', live ? `${live} on` : undefined],
     ['/share', 'Share a burner', Gift, 'Hand someone a fresh wallet in one link'],

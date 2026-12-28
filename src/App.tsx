@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ChevronDown, Command, Eye, EyeOff, Flame, Gamepad2, Gem, Lock, Menu, Radio, UsersRound } from 'lucide-react';
 import { formatCoin } from './core/format';
+import { NETS, type NetId } from './core/assets';
 import { CHAINS } from './core/networks';
 import { sessionActive } from './core/sessions';
 import { createBurner, lock, receiveLinkNote, switchBurner, unlock, updateSettings } from './state/actions';
@@ -15,6 +16,7 @@ import { Banner, Sheet, Spinner, Toasts } from './ui/components/ui';
 import { useAccount, useHeat } from './ui/hooks';
 import { go, useRoute } from './ui/router';
 import { Activity } from './ui/screens/Activity';
+import { AssetPage, Assets } from './ui/screens/Assets';
 import { Backup } from './ui/screens/Backup';
 import { Burn } from './ui/screens/Burn';
 import { Burners } from './ui/screens/Burners';
@@ -29,6 +31,7 @@ import { Receive } from './ui/screens/Receive';
 import { Send } from './ui/screens/Send';
 import { Sessions } from './ui/screens/Sessions';
 import { Settings } from './ui/screens/Settings';
+import { NewSwap, OpenAnswer, OpenOffer, SwapPage, Swaps } from './ui/screens/Swap';
 import { Claim, Share } from './ui/screens/Share';
 import { Tip } from './ui/screens/Tip';
 
@@ -228,6 +231,13 @@ function Shell() {
   else if (first === 'pools' && second) page = <PoolPage key={second} id={second} />;
   else if (first === 'pools') page = <Pools />;
   else if (first === 'note' && second) page = <OpenNote payload={second} />;
+  else if (first === 'assets' && second && second in NETS) page = <AssetPage key={second} net={second as NetId} />;
+  else if (first === 'assets') page = <Assets />;
+  else if (first === 'swap' && second === 'new') page = <NewSwap key={route.query.toString()} />;
+  else if (first === 'swap' && second === 'o' && third) page = <OpenOffer key={third} payload={third} />;
+  else if (first === 'swap' && second === 't' && third) page = <OpenAnswer key={third} payload={third} />;
+  else if (first === 'swap' && second) page = <SwapPage key={second} id={second} />;
+  else if (first === 'swap') page = <Swaps />;
   else if (first === 'more') page = <More onPalette={openPalette} />;
   else if (first === 'sessions') page = <Sessions />;
   else if (first === 'share') page = <Share />;

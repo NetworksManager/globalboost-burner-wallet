@@ -4,6 +4,7 @@ import { computeHeat, type Heat } from '../core/heat';
 import { addressesFor, hexToBytes, type KeyAddresses } from '../core/keys';
 import { CHAIN_IDS, type ChainId } from '../core/networks';
 import { totalsOf, type Totals } from '../state/actions';
+import { exposureOf, useMulti } from '../state/multi';
 import { activeAccount, chainData, useStore, type Account, type ChainData } from '../state/store';
 
 export function useAccount(): Account | null {
@@ -33,9 +34,12 @@ export function useHeat(accountId?: string): Heat {
   const data = useStore((s) => (id ? s.data[id] : undefined));
   const events = useStore((s) => s.events);
   const safe = useStore((s) => s.settings.safeLine);
+  // The other networks warm a burner the same way: every send and swap step, and any balance over its own safe line.
+  const used = useMulti((s) => (id ? s.used[id] : undefined));
+  const elsewhere = useMulti((s) => exposureOf(s, id));
   return useMemo(() => {
-    const times: number[] = [];
-    let exposure = 0;
+    const times: number[] = [...(used ?? [])];
+    let exposure = elsewhere;
     for (const c of CHAIN_IDS) {
       const d = data?.[c];
       if (!d) continue;
@@ -45,5 +49,5 @@ export function useHeat(accountId?: string): Heat {
     }
     for (const e of events) if (e.accountId === id && (e.kind === 'sent' || e.kind === 'ordinal-sent' || e.kind === 'session' || e.kind === 'note')) times.push(e.time);
     return computeHeat({ eventTimes: times, exposure });
-  }, [data, events, safe, id]);
+  }, [data, events, safe, id, used, elsewhere]);
 }

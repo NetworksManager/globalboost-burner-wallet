@@ -9,7 +9,8 @@
 import { decodeCbor } from '../core/cbor';
 import { collectionOf, descriptionOf, kindOf, titleOf, traitsOf } from '../core/inscriptions';
 import type { Utxo } from '../core/tx';
-import { getJson, getText, post, pool, trimSlash } from './http';
+import { esploraLocks } from './esplora';
+import { getJson, getText, HttpError, post, pool, trimSlash } from './http';
 import { SMALL_COIN, type AddressBalance, type ChainProvider, type FeeRates, type HistoryItem, type InscriptionCard, type InscriptionDetail, type TxDetail } from './types';
 
 interface EsploraStats {
@@ -23,6 +24,10 @@ interface EsploraTx {
   status: { confirmed: boolean; block_height?: number; block_time?: number };
   vin: { prevout: { scriptpubkey: string; scriptpubkey_address?: string; value: number } | null }[];
   vout: { scriptpubkey: string; scriptpubkey_address?: string; scriptpubkey_type?: string; value: number }[];
+}
+interface OrdUtxo {
+  inscriptions?: string[] | null;
+  runes?: Record<string, unknown> | unknown[] | null;
 }
 interface OrdOutput {
   indexed?: boolean;
@@ -45,6 +50,8 @@ interface OrdInscription {
   charms?: string[];
   delegate?: string | null;
 }
+
+const hasRunes = (r: OrdUtxo['runes']) => (Array.isArray(r) ? r.length > 0 : !!r && Object.keys(r).length > 0);
 
 /** What an ord server said about a coin. Cached: a coin's contents never change while it is unspent. */
 const outputCache = new Map<string, { inscriptions: string[]; runes: boolean }>();
@@ -77,10 +84,28 @@ export function bitcoinProvider(esploraUrl: string, ordUrl: string): ChainProvid
   async function ordInscription(id: string): Promise<OrdInscription> {
     const hit = inscriptionCache.get(id);
     if (hit) return hit;
-    const i = await getJson<OrdInscription>(`${ord}/r/inscription/${id}`);
+    const i = await getJson<OrdInscription>(`${ord}/r/inscription/${id}`, { retry: 1 });
     const full = { ...i, id: i.id ?? id };
     inscriptionCache.set(id, full);
     return full;
+  }
+
+  /**
+   * What a coin carries. Throws when the server cannot say, which is not the
+   * same as carrying nothing. The recursive endpoint is asked first: ord
+   * promises to keep it, and it answers on servers whose other JSON is off.
+   */
+  async function contentsOf(key: string): Promise<{ inscriptions: string[]; runes: boolean }> {
+    try {
+      const u = await getJson<OrdUtxo>(`${ord}/r/utxo/${key}`, { retry: 1 });
+      if (Array.isArray(u.inscriptions)) return { inscriptions: u.inscriptions, runes: hasRunes(u.runes) };
+    } catch (e) {
+      // 404: the index has not seen this coin yet, or the server is older than the endpoint. The second question tells which.
+      if (!(e instanceof HttpError) || e.status === 0) throw e;
+    }
+    const o = await getJson<OrdOutput>(`${ord}/output/${key}`, { retry: 2 });
+    if (o.indexed === false || !Array.isArray(o.inscriptions)) throw new HttpError('Not indexed yet.', 404);
+    return { inscriptions: o.inscriptions, runes: hasRunes(o.runes) };
   }
 
   return {
@@ -112,10 +137,7 @@ export function bitcoinProvider(esploraUrl: string, ordUrl: string): ChainProvid
         let info = outputCache.get(key);
         if (!info) {
           try {
-            const o = await getJson<OrdOutput>(`${ord}/output/${key}`);
-            if (o.indexed === false) throw new Error('not indexed yet');
-            const runes = Array.isArray(o.runes) ? o.runes.length > 0 : !!o.runes && Object.keys(o.runes).length > 0;
-            info = { inscriptions: o.inscriptions ?? [], runes };
+            info = await contentsOf(key);
             if (u.confirmed) outputCache.set(key, info);
           } catch {
             info = undefined;
@@ -126,9 +148,10 @@ export function bitcoinProvider(esploraUrl: string, ordUrl: string): ChainProvid
           if (info.inscriptions.length) u.hold = 'inscription';
           else if (info.runes) u.hold = 'runes';
         } else {
-          ordinalsOk = false;
-          // Could not check: anything small enough to be postage stays put.
-          if (u.value <= SMALL_COIN) u.hold = 'small';
+          // Could not check, so it is not money, whatever its size: an inscription can sit on any coin. A payment that
+          // is still on its way is held for that reason below, and is no sign of trouble with the server.
+          if (u.confirmed) ordinalsOk = false;
+          if (u.confirmed || ownPending.has(u.txid)) u.hold = u.value <= SMALL_COIN ? 'small' : 'unchecked';
         }
         // Unconfirmed coins from other people wait for a block. Our own change does not.
         if (!u.hold && !u.confirmed && !ownPending.has(u.txid)) u.hold = 'unconfirmed';
@@ -148,7 +171,7 @@ export function bitcoinProvider(esploraUrl: string, ordUrl: string): ChainProvid
           }),
         );
       });
-      return { utxos, status: { ordinalsOk, note: ordinalsOk ? undefined : 'The Ordinals server could not be reached, so coins of 10,000 sats or less are held back.' } };
+      return { utxos, status: { ordinalsOk, note: ordinalsOk ? undefined : 'The Ordinals server did not answer for every coin. The ones it could not check are held back until it does, so an inscription is never spent by accident.' } };
     },
 
     async getHistory(watch) {
@@ -185,13 +208,16 @@ export function bitcoinProvider(esploraUrl: string, ordUrl: string): ChainProvid
       return { fast: Math.max(min, f.fastestFee), normal: Math.max(min, f.halfHourFee), slow: Math.max(min, f.economyFee), min };
     },
 
-    getRawTx: (txid) => getText(`${esplora}/tx/${txid}/hex`).then((t) => t.trim()),
+    getRawTx: (txid) => getText(`${esplora}/tx/${txid}/hex`, { retry: 1 }).then((t) => t.trim()),
+    getTipHeight: () => getText(`${esplora}/blocks/tip/height`, { retry: 1 }).then((t) => Number(t.trim())),
+    ...esploraLocks(esplora),
 
     async getTx(txid): Promise<TxDetail> {
-      const t = await getJson<EsploraTx>(`${esplora}/tx/${txid}`);
+      const t = await getJson<EsploraTx>(`${esplora}/tx/${txid}`, { retry: 1 });
       return {
         txid,
         confirmed: t.status.confirmed,
+        height: t.status.block_height ?? null,
         time: t.status.block_time ?? null,
         inputs: t.vin.map((i) => ({ address: i.prevout?.scriptpubkey_address ?? null, scriptHex: i.prevout?.scriptpubkey ?? null, value: i.prevout?.value ?? null })),
         outputs: t.vout.map((o) => ({ address: o.scriptpubkey_address ?? null, scriptHex: o.scriptpubkey, value: o.value })),
@@ -203,7 +229,7 @@ export function bitcoinProvider(esploraUrl: string, ordUrl: string): ChainProvid
     async getInscriptions(watch) {
       const ids = (
         await pool(watch, 3, async (w) => {
-          const a = await getJson<{ inscriptions?: string[] | null }>(`${ord}/address/${w.address}`);
+          const a = await getJson<{ inscriptions?: string[] | null }>(`${ord}/address/${w.address}`, { retry: 2 });
           return a.inscriptions ?? [];
         })
       ).flat();

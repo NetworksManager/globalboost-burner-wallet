@@ -1,7 +1,8 @@
 /**
  * A small CBOR reader, enough for Ordinals metadata (maps, lists, text, bytes,
  * numbers, true/false/null). ord servers return metadata as hex-encoded CBOR;
- * Ordpool GlobalBoost already decodes it to JSON on the server.
+ * Ordpool GlobalBoost already decodes it to JSON on the server. And a smaller
+ * writer still, for the title and description of inscriptions made here.
  */
 export function decodeCbor(bytes: Uint8Array): unknown {
   let at = 0;
@@ -60,6 +61,43 @@ export function decodeCbor(bytes: Uint8Array): unknown {
     }
   };
   return read(0);
+}
+
+/**
+ * Writes the few shapes metadata made here needs: text, whole numbers, true,
+ * false, nothing, lists and maps with text keys. Shortest form, keys in the
+ * order given, like the library Ordpool's own tool uses.
+ */
+export function encodeCbor(value: unknown): Uint8Array {
+  const out: number[] = [];
+  const head = (major: number, n: number) => {
+    if (n < 24) out.push((major << 5) | n);
+    else if (n < 0x100) out.push((major << 5) | 24, n);
+    else if (n < 0x10000) out.push((major << 5) | 25, n >> 8, n & 255);
+    else out.push((major << 5) | 26, (n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255);
+  };
+  const write = (v: unknown): void => {
+    if (v === null) out.push(0xf6);
+    else if (typeof v === 'boolean') out.push(v ? 0xf5 : 0xf4);
+    else if (typeof v === 'number' && Number.isInteger(v) && Math.abs(v) < 2 ** 32) head(v < 0 ? 1 : 0, v < 0 ? -1 - v : v);
+    else if (typeof v === 'string') {
+      const b = new TextEncoder().encode(v);
+      head(3, b.length);
+      out.push(...b);
+    } else if (Array.isArray(v)) {
+      head(4, v.length);
+      v.forEach(write);
+    } else if (v && typeof v === 'object') {
+      const all = Object.entries(v);
+      head(5, all.length);
+      for (const [k, x] of all) {
+        write(k);
+        write(x);
+      }
+    } else throw new Error('CBOR: that cannot be written');
+  };
+  write(value);
+  return new Uint8Array(out);
 }
 
 function half(h: number): number {

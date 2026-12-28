@@ -61,6 +61,8 @@ describe('the gate', () => {
     new RelayClient(['wss://relay.example'], () => [], () => undefined).close();
     expect(gatedUrl('https://ordpool.example/content/x')).toBeNull();
     expect(gatedUrl('data:image/png,x')).toBe('data:image/png,x');
+    // The picture of an inscription made here, straight from this device.
+    expect(gatedUrl('blob:https://burner.example/1')).toBe('blob:https://burner.example/1');
     expect(asked).toEqual([]);
   });
 

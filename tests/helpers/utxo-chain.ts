@@ -1,11 +1,12 @@
 /**
  * A Bitcoin-style ledger in memory, for tests. It keeps coins, refuses double
  * spends and transactions whose lock time has not come, and runs every spend of
- * a script-hash output through the independent machine in script.ts. Spends of
- * ordinary key outputs are accepted as they are: tests/tx.test.ts covers those.
+ * a script-hash or Taproot output through the independent machine in script.ts.
+ * Spends of older key outputs are accepted as they are: tests/tx.test.ts covers
+ * those.
  */
 import { hex } from '@scure/base';
-import { parseTx, verifyScriptHashSpend, type RawTx } from './script';
+import { parseTx, verifyScriptHashSpend, verifyTaprootSpend, type RawTx } from './script';
 
 interface Coin {
   script: Uint8Array;
@@ -72,12 +73,16 @@ export class UtxoChain {
     const final = tx.locktime === 0 || tx.inputs.every((i) => i.sequence === 0xffffffff) || tx.locktime < this.now;
     if (!final) throw new Error('non-final: the lock time has not passed');
     let inSum = 0n;
-    tx.inputs.forEach((input, index) => {
+    const coins = tx.inputs.map((input) => {
       const key = `${input.txid}:${input.vout}`;
       const coin = this.coins.get(key);
       if (!coin) throw new Error(this.spentBy.has(key) ? 'already spent' : 'missing input');
+      return coin;
+    });
+    coins.forEach((coin, index) => {
       const scriptHash = (coin.script.length === 34 && coin.script[0] === 0 && coin.script[1] === 32) || (coin.script.length === 23 && coin.script[0] === 0xa9);
       if (scriptHash) verifyScriptHashSpend(tx, index, coin.script, coin.value);
+      if (coin.script.length === 34 && coin.script[0] === 0x51) verifyTaprootSpend(tx, index, coins);
       inSum += coin.value;
     });
     const outSum = tx.outputs.reduce((n, o) => n + o.value, 0n);

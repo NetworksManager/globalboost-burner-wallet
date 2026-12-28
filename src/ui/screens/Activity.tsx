@@ -13,7 +13,7 @@ import { SettlementChip } from '../components/Privacy';
 import { copyText, Empty, Segmented, Sheet, Spinner } from '../components/ui';
 import { useChain } from '../hooks';
 import { go, useRoute } from '../router';
-import { ActivityRow } from './Home';
+import { ActivityRow, mintTitle } from './Home';
 
 type Filter = 'all' | 'bsty' | 'btc' | 'ordinals';
 const LOCAL_ICON: Partial<Record<LocalEvent['kind'], typeof Sparkles>> = { created: Sparkles, imported: KeyRound, note: MessageSquareLock, session: Timer, backup: KeyRound, security: KeyRound, shared: Sparkles, claimed: Sparkles, listed: Store, delisted: Store };
@@ -46,7 +46,7 @@ export function Activity() {
   }, [bsty.history, btc.history, events, activeId, filter]);
 
   const selected = openTx ? [...bsty.history, ...btc.history].find((h) => h.txid === openTx) : null;
-  const trade = events.find((e) => e.txid && e.txid === openTx && (e.kind === 'bought' || e.kind === 'sold'))?.kind;
+  const trade = events.find((e) => e.txid && e.txid === openTx && (e.kind === 'bought' || e.kind === 'sold' || e.kind === 'minted'))?.kind;
   const at = selected ? settlementOf({ confirmed: selected.confirmed, held: held.some((h) => h.txid === selected.txid) }) : 'settled';
   const updated = Math.max(bsty.updatedAt, btc.updatedAt);
   const loading = bsty.loading || btc.loading;
@@ -80,7 +80,7 @@ export function Activity() {
       </div>
 
       {selected && (
-        <Sheet title={trade === 'sold' ? 'Sold' : trade === 'bought' ? 'Bought' : selected.delta > 0 ? 'Received' : 'Sent'} onClose={() => go('/activity', true)}>
+        <Sheet title={trade === 'minted' ? mintTitle(selected) : trade === 'sold' ? 'Sold' : trade === 'bought' ? 'Bought' : selected.delta > 0 ? 'Received' : 'Sent'} onClose={() => go('/activity', true)}>
           <div className="summary">
             <div className="num">{privacy ? '••••' : `${selected.delta > 0 ? '+' : ''}${formatCoin(selected.delta)}`} {CHAINS[selected.chain].ticker}</div>
             <div className="small muted" style={{ marginTop: 8 }}>

@@ -68,6 +68,8 @@ Heat measures how exposed a burner is, from how recently and how often it was us
   cannot hide that. In the deployment that ships with Ordpool GlobalBoost, the web server also writes an access log.
 - **People you meet learn your address**, and with it what the burner holds.
 - **Every chain is public.** Sweeping an old burner into a new one links them.
+- **Your GlobalBoost and Bitcoin Taproot addresses match.** They hold the same 32 bytes behind `gb1p` and `bc1p`, so whoever
+  has one can write the other. For two things nobody should connect, use two burners.
 - **A name you choose** goes out over the radio in the clear.
 
 ## 6. The plan, in order

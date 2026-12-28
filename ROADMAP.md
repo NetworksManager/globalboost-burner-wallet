@@ -36,9 +36,23 @@ details, and [docs/PRIVACY.md, section 6](docs/PRIVACY.md#6-the-plan-in-order) h
 
 | Test | Done when |
 |---|---|
-| A sale on regtest with GlobalBoost Core | Listed by one burner, bought by another, confirmed. |
+| ✓ A sale on regtest with GlobalBoost Core | Done in December 2026. Listed by one burner, bought by another, confirmed. |
 | The same on mainnet with a cheap inscription | ord-globalboost shows it at the buyer's address, same offset. |
 | Take down, cancel for good, and a purchase two people try at once | Each ends the way the app says. |
+
+## 1d. One real inscription
+
+Creating inscriptions was tested on a private chain with GlobalBoost Core 25.1.0, Ordpool GlobalBoost and ord-globalboost.
+[docs/MINTING.md](docs/MINTING.md#9-how-it-was-tested-and-what-was-not) has the details. The first one on mainnet is done.
+What is left needs real coins and real phones.
+
+| Test | Done when |
+|---|---|
+| ✓ A photo on mainnet | Done on 28 December 2026. Number 10715 on Ordpool and on a separate ord server, not cursed. |
+| A photo from an iPhone and one from an Android phone | Right way up, under 160 kB, and no place or phone model in the file on the chain. |
+| A child of one of them | The parent is still on the same boost. |
+| Flight mode between the two payments | It finishes by itself after reconnecting. Once more, and the money comes back when asked. |
+| Create, price, wait | It is on the market after the next block without another tap. |
 
 ## 2. Before promoting it
 

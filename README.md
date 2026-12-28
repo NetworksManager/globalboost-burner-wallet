@@ -24,8 +24,9 @@ passes from phone to phone over Bluetooth and settles when anybody in the chain 
 It holds **GlobalBoost (BSTY)**, **Bitcoin**, **GlobalBoost Ordinals** and **Bitcoin Ordinals**. The key is made in your
 browser, stays there encrypted, and can be swept and destroyed when you are done with it.
 
-It can also **buy and sell GlobalBoost Ordinals** straight from the wallet, and **local mode** cuts every connection to a
-server with one switch. See [The market](#the-market) and [Private by default](#private-by-default).
+It can also **create GlobalBoost Ordinals** from a photo or a few words, and **buy and sell** them, straight from the
+wallet. **Local mode** cuts every connection to a server with one switch. See
+[Creating inscriptions](#creating-inscriptions), [The market](#the-market) and [Private by default](#private-by-default).
 
 The same burner has an address on fifteen more networks, and can **swap with one other person across chains with
 nobody in the middle**: coins, tokens, inscriptions and NFTs. See [Every network, one burner](#every-network-one-burner).
@@ -62,6 +63,22 @@ between them, or a code. A small companion app that removes this limit is on the
 - **Burners you meet learn your address**, and with it what this burner holds, because every chain is public. Go as a fresh
   burner to an event and sweep it afterwards. The Nearby screen offers that with one tap.
 - **Your burner's name is visible to everybody in radio range.** Do not put your real name in it.
+
+## Creating inscriptions
+
+Take a photo or write a few words, look at it, and hold. A moment later it is a GlobalBoost Ordinal in your gallery, and you
+can put a price on it right away.
+
+<p align="center"><img src="docs/mint.webp" width="850" alt="Choosing a photo, the preview with its size and cost, the review, and the finished inscription"></p>
+
+| | |
+|---|---|
+| **Three steps** | What, how it looks and what it costs, and one hold. A photo takes four touches. |
+| **Made small on your device** | A photo of several megabytes becomes a file of 160 kB at most, and what the camera wrote into it (place, time, phone) is left out. |
+| **An ordinary ord inscription** | The same envelope Ordpool and the desktop wallet write. Titles, descriptions, parents and collection labels included. |
+| **Finishes by itself** | If the connection breaks halfway, the wallet carries on when it can, also after a restart, or gives the money back. |
+
+How it works, what it costs and what was tested: **[docs/MINTING.md](docs/MINTING.md)**.
 
 ## The market
 
@@ -146,7 +163,7 @@ Everything about how it works, what was checked and what was not: **[docs/UNIVER
 | **Kept encrypted** | Keys are stored in IndexedDB and mirrored to localStorage, always encrypted with a device key that scripts cannot export. An optional 6 digit PIN adds a lock screen and a second layer of encryption. |
 | **Send and receive** | Animated QR codes, payment requests with amount and memo as a link or QR, paste or scan anything (address, request, shared burner, private key). |
 | **Preview before signing** | Every transaction is built and signed first, then shown in full: each coin in, each output, the fee, where any inscription lands. Holding the button broadcasts exactly that transaction. |
-| **GlobalBoost Ordinals** | A dedicated gallery with previews, search over titles, traits and metadata, type filters, full details (number, type, size, boost number, traits, charms, history) and one-tap send. |
+| **GlobalBoost Ordinals** | Create them, and see them in a dedicated gallery with previews, search over titles, traits and metadata, type filters, full details (number, type, size, boost number, traits, charms, history) and one-tap send. |
 | **Bitcoin Ordinals** | Their own gallery and details beside it, visually distinct. |
 | **Ordinals-safe by construction** | Coins that carry inscriptions or runes are never spent as money. They only move through the inscription and sweep flows, which keep the inscribed unit in place. |
 | **Safe to leave** | You set how much you are comfortable keeping in a browser. The home screen shows each balance against that line and offers to move the rest out. |

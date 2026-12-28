@@ -66,7 +66,10 @@ export interface PlanInput {
   inscriptions: string[];
   /** What the coin is for, where that is not obvious. */
   note?: string;
-  /** Somebody else's coin, signed by them: the seller's side of a purchase (see market/purchase.ts). */
+  /**
+   * Not one of the coins this burner's balance counts: the seller's side of a purchase, signed by them
+   * (see market/purchase.ts), or money set aside at a one-time address (see mint/mint.ts).
+   */
   foreign?: boolean;
 }
 
@@ -90,8 +93,9 @@ export interface TxPlan<C extends UtxoChainId = ChainId> {
    * 'lock': the first half of a swap. It pays into a hash-timelock (see swap/htlc-utxo.ts).
    * 'purchase': buys an inscription from a seller who has signed already (see market/purchase.ts).
    * 'split': a payment to oneself that cuts a coin into pieces.
+   * 'commit' and 'reveal': the two halves of creating an inscription (see mint/mint.ts). 'refund': takes the first half back.
    */
-  kind: 'payment' | 'inscription' | 'sweep' | 'lock' | 'purchase' | 'split';
+  kind: 'payment' | 'inscription' | 'sweep' | 'lock' | 'purchase' | 'split' | 'commit' | 'reveal' | 'refund';
   inputs: PlanInput[];
   outputs: PlanOutput[];
   fee: number;
@@ -383,6 +387,42 @@ export async function buildSelfSplit<C extends UtxoChainId = ChainId>(p: SelfSpl
     if (done) return toPlan(p.chain, 'split', p.key, inputs, done.outputs, done.tx, p.feeRate, []);
   }
   throw new TxError(`Not enough ${CHAINS[p.chain].ticker} for that and the network fee.`, 'funds');
+}
+
+/* ---------------- setting money aside for an inscription ---------------- */
+
+export interface CommitRequest<C extends UtxoChainId = ChainId> {
+  chain: C;
+  key: KeyPair;
+  utxos: Utxo[];
+  /** Exactly these outputs, in this order, before the change. Worked out by mint/mint.ts. */
+  outputs: { address: string; value: number; note: string }[];
+  feeRate: number;
+  getRawTx: RawTxFetcher;
+}
+
+/**
+ * The first half of creating an inscription: pays money coins, and only those,
+ * into a one-time address. The largest coin always goes first, because the
+ * one-time keys are named after it.
+ */
+export async function buildCommit<C extends UtxoChainId = ChainId>(p: CommitRequest<C>): Promise<TxPlan<C>> {
+  checkRate(p.feeRate, p.chain);
+  const fixed: DraftOutput[] = p.outputs.map((o) => ({ address: o.address, value: o.value, role: 'recipient' }));
+  const change = defaultAddress(p.key.pub, p.chain).address;
+  const coins = moneyCoins(p.utxos);
+  for (let n = 1; n <= coins.length; n++) {
+    const inputs = coins.slice(0, n);
+    if (sum(inputs) < sum(fixed)) continue;
+    const raw = await loadRaw(inputs, p.getRawTx);
+    const done = settle(p.chain, p.key, inputs, fixed, change, p.feeRate, raw);
+    if (!done) continue;
+    const plan = toPlan(p.chain, 'commit', p.key, inputs, done.outputs, done.tx, p.feeRate, inputs.some((u) => !u.confirmed) ? ['This spends change from a payment that is still confirming.'] : []);
+    p.outputs.forEach((o, i) => (plan.outputs[i].note = o.note));
+    return plan;
+  }
+  const { ticker } = CHAINS[p.chain];
+  throw new TxError(`Not enough ${ticker}. This takes a little over ${formatCoin(sum(fixed))} ${ticker}, and this burner can spend ${formatCoin(sum(coins))}.`, 'funds');
 }
 
 /* ---------------- sending one inscription ---------------- */

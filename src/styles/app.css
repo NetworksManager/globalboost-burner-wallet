@@ -2277,3 +2277,136 @@ hr.rule {
   height: 52px;
   margin-left: 14px;
 }
+
+/* ---------------- creating an inscription ---------------- */
+.ways {
+  display: grid;
+  gap: var(--s-3);
+}
+@media (min-width: 760px) {
+  .ways {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+.drop {
+  border-style: dashed;
+  border-color: var(--line-strong);
+  transition: border-color var(--fast), background var(--fast);
+}
+.drop[data-over] {
+  border-color: var(--arc);
+  background: var(--arc-soft);
+}
+/* Big enough to hit while standing in a crowd. */
+.pickers {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--s-2);
+}
+.picker {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 8px;
+  min-height: 104px;
+  padding: 12px 8px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--t-sm);
+  font-weight: 650;
+  line-height: 1.25;
+  text-align: center;
+  text-wrap: balance;
+  transition: transform var(--fast) var(--ease), border-color var(--fast);
+}
+.picker svg {
+  color: var(--arc);
+}
+.picker.lead {
+  border-color: color-mix(in srgb, var(--arc) 55%, transparent);
+  background: color-mix(in srgb, var(--arc) 12%, var(--surface-2));
+}
+.picker:not([disabled]):hover {
+  border-color: var(--arc);
+}
+.picker:not([disabled]):active {
+  transform: scale(0.97);
+}
+.picker[disabled] {
+  opacity: 0.55;
+}
+.or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.or::before,
+.or::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+textarea.input.words {
+  min-height: 112px;
+  font-size: 1.05rem;
+  line-height: 1.45;
+}
+.draft .viewer {
+  max-height: 40vh;
+}
+/* A few words need no more room than they take. */
+.draft .viewer:has(pre) {
+  aspect-ratio: auto;
+  min-height: 120px;
+  max-height: 34vh;
+  overflow: auto;
+}
+/* The next step stays in reach, however long the page above it is. */
+.foot {
+  position: sticky;
+  bottom: calc(66px + env(safe-area-inset-bottom));
+  z-index: 5;
+  padding: 18px 0 12px;
+  background: linear-gradient(to bottom, transparent, var(--bg) 22%);
+}
+@media (min-width: 900px) {
+  .foot {
+    bottom: 0;
+  }
+}
+details.opt > summary::after {
+  content: '+';
+  margin-left: 6px;
+  color: var(--arc);
+}
+details.opt[open] > summary::after {
+  content: '\2212';
+}
+.showpiece.small {
+  width: 132px;
+}
+.slider {
+  display: grid;
+  grid-template-columns: 92px 1fr 64px;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+}
+.slider input {
+  width: 100%;
+  accent-color: var(--arc);
+}
+.slider .num {
+  text-align: right;
+  font-size: var(--t-sm);
+}
+/* Holding here undoes something, so it does not wear the color of the main action. */
+.soft-hold .btn.primary {
+  background: var(--surface-2);
+  color: var(--text);
+  box-shadow: none;
+  border: 1px solid var(--line-strong);
+}

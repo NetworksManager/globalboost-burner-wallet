@@ -15,6 +15,7 @@ import { carriesOrMay, type TxPlan } from '../../core/tx';
 import { burnBurner, createBurner, feeRateFor, planSweep, refresh, sendPlan, updateSettings } from '../../state/actions';
 import { useStore } from '../../state/store';
 import { openOffers } from '../../state/market';
+import { nameOf } from '../../state/mint';
 import { BurnFx } from '../components/BurnFx';
 import { AddressInput } from '../components/inputs';
 import { TxPreview } from '../components/TxPreview';
@@ -96,6 +97,8 @@ export function Burn() {
   const promised = useStore((s) => s.held.filter((h) => h.accountId === s.activeId).length);
   useStore((s) => s.listings);
   const offers = openOffers().filter((l) => l.payoutMine);
+  const mints = useStore((s) => s.mints);
+  const making = mints.filter((m) => m.accountId === account?.id && (m.mine || m.stage !== 'sent'));
   const [typed, setTyped] = useState('');
   const [burning, setBurning] = useState<string | null>(null);
   const [, bump] = useState(0);
@@ -161,6 +164,11 @@ export function Burn() {
         {promised > 0 && (
           <Banner kind="bad">
             {promised} payment{promised === 1 ? ' is' : 's are'} still waiting for a connection. Anything on its way to this burner would arrive at a key that no longer exists. Go online and let {promised === 1 ? 'it' : 'them'} settle first.
+          </Banner>
+        )}
+        {making.length > 0 && (
+          <Banner kind="bad">
+            {making.length === 1 ? <><b>{nameOf(making[0])} is still being created</b> by this burner.</> : <><b>{making.length} inscriptions are still being created</b> by this burner.</>} Only its key can take back what is set aside for {making.length === 1 ? 'it' : 'them'}, and an inscription that arrives after you burn it is lost. Wait for the next block and sweep first: <button className="linkbtn" onClick={() => go('/ordinals')}>see Ordinals</button>
           </Banner>
         )}
         {offers.length > 0 && (

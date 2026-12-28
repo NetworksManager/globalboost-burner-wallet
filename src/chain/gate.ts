@@ -32,7 +32,7 @@ export function gatedSocket(url: string): WebSocket {
   return new WebSocket(url);
 }
 
-/** The address of a picture or a page to embed, or null when loading it would go online. */
+/** The address of a picture or a page to embed, or null when loading it would go online. data: and blob: are on this device already. */
 export function gatedUrl(url: string): string | null {
-  return shut && !url.startsWith('data:') ? null : url;
+  return shut && !/^(data|blob):/.test(url) ? null : url;
 }

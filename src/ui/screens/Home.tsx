@@ -1,6 +1,6 @@
 /** Home: the burner's coin and heat, both balances against their safe line, and the main actions. */
 import { useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, ChevronRight, Flame, HandCoins, Plus, Radio, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, ChevronRight, Flame, HandCoins, ImagePlus, Plus, Radio, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { HistoryItem } from '../../chain/types';
 import { formatCoin, glanceDecimals, shortAddr, timeAgo } from '../../core/format';
 import { CHAINS, type ChainId } from '../../core/networks';
@@ -107,16 +107,19 @@ function HeatSheet({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** The two halves of creating an inscription, and the way back. */
+export const mintTitle = (h: Pick<HistoryItem, 'inscriptions' | 'delta'>): string => (h.inscriptions.length ? 'Created' : h.delta < 0 ? 'Paid to create' : 'Taken back');
+
 export function ActivityRow({ h, onClick }: { h: HistoryItem; onClick?: () => void }) {
   const incoming = h.delta > 0;
   const ordinal = h.inscriptions[0];
-  // A sale brings money in and a purchase takes it out, with the inscription going the other way.
-  const trade = useStore((s) => s.events.find((e) => e.txid === h.txid && (e.kind === 'bought' || e.kind === 'sold'))?.kind);
+  // A sale brings money in and a purchase takes it out, with the inscription going the other way. Creating one takes two payments.
+  const trade = useStore((s) => s.events.find((e) => e.txid === h.txid && (e.kind === 'bought' || e.kind === 'sold' || e.kind === 'minted'))?.kind);
   const held = useStore((s) => s.held.some((x) => x.txid === h.txid));
   const at = settlementOf({ confirmed: h.confirmed, held });
   // Nobody on the other side: it only changed places at home. (Before it is in a block the server does not say who is.)
   const home = !incoming && h.confirmed && h.others.length === 0;
-  const title = trade ? (trade === 'sold' ? 'Sold' : 'Bought') : ordinal ? (incoming ? 'Inscription received' : home ? 'Inscription moved' : 'Inscription sent') : incoming ? 'Received' : home || h.delta === 0 ? 'Moved' : 'Sent';
+  const title = trade === 'minted' ? mintTitle(h) : trade ? (trade === 'sold' ? 'Sold' : 'Bought') : ordinal ? (incoming ? 'Inscription received' : home ? 'Inscription moved' : 'Inscription sent') : incoming ? 'Received' : home || h.delta === 0 ? 'Moved' : 'Sent';
   return (
     <button className="item" onClick={onClick}>
       <span className={`badge ${incoming ? 'in' : 'out'}`}>
@@ -235,7 +238,10 @@ export function Home() {
       <div>
         <div className="section-head" style={{ marginTop: 0 }}>
           <h2 className="h2 row tight"><span className="roundel" /> GlobalBoost Ordinals</h2>
-          <button className="btn sm quiet" onClick={() => go('/ordinals')}>{bsty.inscriptions.length ? `All ${bsty.inscriptions.length}` : 'Gallery'} <ChevronRight size={16} /></button>
+          <span className="row tight">
+            <button className="btn sm" onClick={() => go('/mint')}><ImagePlus size={16} /> Create</button>
+            <button className="btn sm quiet" onClick={() => go('/ordinals')}>{bsty.inscriptions.length ? `All ${bsty.inscriptions.length}` : 'Gallery'} <ChevronRight size={16} /></button>
+          </span>
         </div>
         {bsty.inscriptions.length > 0 ? (
           <div className="strip">
@@ -245,7 +251,7 @@ export function Home() {
           </div>
         ) : (
           <div className="card small muted">
-            Nothing here yet. Inscriptions sent to this burner's GlobalBoost address show up on their own.
+            Nothing here yet. Create one from a photo or a few words, or have one sent to this burner's GlobalBoost address.
             {btc.inscriptions.length > 0 && ' Your Bitcoin Ordinals are in the gallery.'}
           </div>
         )}

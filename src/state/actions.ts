@@ -28,13 +28,14 @@ let vault: Vault;
 
 /** Real offers outlive a look at the demo or a change of server: they stay signed whatever this wallet shows. */
 const withoutDemo = () => getState().listings.filter((l) => l.server !== 'demo');
+const realMints = () => getState().mints.filter((m) => !m.demo);
 
 /* ---------------- start-up ---------------- */
 
 export async function boot(): Promise<void> {
   loadPersisted();
   // Demo coins live in memory only, so nothing from an earlier visit can still be pending.
-  if (getState().settings.demo) setState({ pending: [], data: {}, held: [], exchanges: [], pools: [], pledges: [], listings: withoutDemo() });
+  if (getState().settings.demo) setState({ pending: [], data: {}, held: [], exchanges: [], pools: [], pledges: [], listings: withoutDemo(), mints: realMints() });
   vault = await Vault.open();
   const ids = new Set(await vault.ids());
   // A burner whose key is gone cannot be used: drop it from the list.
@@ -169,6 +170,7 @@ export async function burnBurner(accountId: string): Promise<void> {
       held: s.held.map((h) => (h.accountId === accountId ? { ...h, accountId: null, role: 'carried' as const } : h)),
       pledges: s.pledges.map((p) => (p.accountId === accountId ? { ...p, accountId: null } : p)),
       listings: s.listings.filter((l) => l.accountId !== accountId),
+      mints: s.mints.filter((m) => m.accountId !== accountId),
     };
   });
   flushSave();
@@ -210,7 +212,7 @@ export function updateSettings(patch: Partial<Settings>): void {
     // Different data source: forget what the old one said.
     resetDemo();
     resetDemoMarket();
-    setState({ data: {}, pending: [], held: [], exchanges: [], pools: [], pledges: [], listings: withoutDemo(), marketOpen: false });
+    setState({ data: {}, pending: [], held: [], exchanges: [], pools: [], pledges: [], listings: withoutDemo(), mints: realMints(), marketOpen: false });
     void refresh(undefined, CHAIN_IDS, { force: true });
   }
 }
@@ -345,7 +347,9 @@ async function loadChain(account: Account, chain: ChainId, opts: RefreshOpts, ke
     // Inscriptions: on first load, when asked, when the set of inscribed coins changed, or every few minutes.
     const inscribedNow = utxos.filter((u) => u.inscriptions.length).map((u) => `${u.txid}:${u.vout}`).sort().join();
     const inscribedBefore = before.utxos.filter((u) => u.inscriptions.length).map((u) => `${u.txid}:${u.vout}`).sort().join();
-    const due = Date.now() - (lastInscriptions.get(key) ?? 0) > 5 * 60_000;
+    // Something made or bought here has just reached a block: only now does the index know its number.
+    const landed = getState().pending.some((p) => p.accountId === account.id && p.chain === chain && !!p.arriving?.length && confirmed.has(p.txid));
+    const due = landed || Date.now() - (lastInscriptions.get(key) ?? 0) > 5 * 60_000;
     let inscriptions = before.inscriptions;
     if (active.length === 0) inscriptions = [];
     else if (opts.force || before.updatedAt === 0 || inscribedNow !== inscribedBefore || due) {
@@ -353,7 +357,8 @@ async function loadChain(account: Account, chain: ChainId, opts: RefreshOpts, ke
         inscriptions = await provider.getInscriptions(active);
         lastInscriptions.set(key, Date.now());
       } catch {
-        /* keep the last known list */
+        /* keep the last known list, and ask again next time when something new should be on it */
+        if (landed) lastInscriptions.delete(key);
       }
     }
     // What a purchase is bringing in is ours already, even though the index only sees it once it is in a block.
@@ -487,14 +492,14 @@ export interface SendMeta {
   accountId?: string;
   /** Shown in the activity log. */
   label?: string;
-  kind?: 'sent' | 'ordinal-sent' | 'swept' | 'shared' | 'bought';
+  kind?: 'sent' | 'ordinal-sent' | 'swept' | 'shared' | 'bought' | 'minted';
   /** Without a connection, keep the signed payment and send it when there is one, instead of failing. */
   holdIfOffline?: boolean;
   /** Exchange this payment belongs to. */
   exchange?: string;
   /** Another way to the network than the chain's own server. */
   broadcast?: (hex: string) => Promise<string>;
-  /** What a purchase brings in, for the gallery. */
+  /** What a purchase or a mint brings in, for the gallery. */
   arriving?: InscriptionCard[];
 }
 
@@ -518,6 +523,12 @@ export async function sendPlan(plan: TxPlan, meta: SendMeta = {}): Promise<strin
     if (!meta.holdIfOffline || !isUnreachable(e)) throw e;
     held = true;
   }
+  return recordSent(plan, { ...meta, accountId: account.id }, { txid, held });
+}
+
+/** Writes down a transaction that is on its way: the balance, the gallery and the activity list follow at once. */
+export function recordSent(plan: TxPlan, meta: SendMeta = {}, { txid = plan.txid, held = false }: { txid?: string; held?: boolean } = {}): string {
+  const account = getState().accounts.find((x) => x.id === (meta.accountId ?? getState().activeId)) ?? requireActive();
   const nowS = Math.floor(Date.now() / 1000);
   const recipients = plan.outputs.filter((o) => !o.mine && o.address).map((o) => o.address!);
   const moved = plan.outputs.filter((o) => !o.mine).flatMap((o) => o.inscriptions);
@@ -527,7 +538,7 @@ export async function sendPlan(plan: TxPlan, meta: SendMeta = {}): Promise<strin
     // What this burner's own coins lose: the same sum the explorer makes. A purchase brings in the seller's coin.
     delta: plan.outputs.filter((o) => o.mine).reduce((n, o) => n + o.value, 0) - own.reduce((n, i) => n + i.value, 0),
     fee: plan.fee, others: [...new Set(recipients)].slice(0, 4),
-    inscriptions: (plan.kind === 'purchase' ? plan.outputs.flatMap((o) => o.inscriptions) : moved).map((id) => ({ id, kind: meta.arriving?.find((c) => c.id === id)?.kind })), hasData: plan.outputs.some((o) => o.role === 'note'),
+    inscriptions: (plan.kind === 'purchase' ? plan.outputs.flatMap((o) => o.inscriptions) : plan.kind === 'reveal' ? plan.outputs[0].inscriptions : moved).map((id) => ({ id, kind: meta.arriving?.find((c) => c.id === id)?.kind })), hasData: plan.outputs.some((o) => o.role === 'note'),
   };
   const pending: Pending = {
     accountId: account.id, chain: plan.chain, txid, time: nowS,
@@ -551,7 +562,7 @@ export async function sendPlan(plan: TxPlan, meta: SendMeta = {}): Promise<strin
       const d = p.accountId === account.id ? decodePledge(b64url.dec(p.wire)) : null;
       return !d || !gone.has(`${d.txid}:${d.vout}`);
     });
-    return { pledges, pending: [pending, ...s.pending], recents: kind === 'swept' || kind === 'shared' || kind === 'bought' || plan.kind === 'split' ? s.recents : recents };
+    return { pledges, pending: [pending, ...s.pending], recents: kind === 'swept' || kind === 'shared' || kind === 'bought' || kind === 'minted' || plan.kind === 'split' ? s.recents : recents };
   });
   logEvent({
     accountId: account.id, kind, chain: plan.chain, txid, amount: plan.sent,

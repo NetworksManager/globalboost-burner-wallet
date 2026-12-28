@@ -8,6 +8,7 @@ import { startConnect } from './state/connect';
 import { DEMO_BUILD, setState, toast } from './state/store';
 import { startEnergy } from './state/energy';
 import { startMarket } from './state/market';
+import { startMint } from './state/mint';
 import { startSwaps } from './state/swaps';
 import { startSync } from './state/sync';
 
@@ -38,6 +39,7 @@ function start(): void {
       startEnergy();
       startSwaps();
       startMarket();
+      startMint();
     })
     .catch((e: Error) => {
       setState({ phase: 'ready' });

@@ -95,8 +95,9 @@ Liquality did them years ago, and the design here stands on theirs.
 
 **Read this before you use it:**
 
-- **It has not run on a live network yet.** Everything above passes its tests against chains that run in memory, and the
-  lock contract has not been deployed or reviewed by anyone outside. Treat it as a preview until
+- **Nothing has been swapped on a live network yet.** Everything above passes its tests against chains that run in
+  memory, and the wallet reads the live networks correctly, but no lock has ever been made on one. The lock contract has
+  not been deployed or reviewed by anyone outside. Treat it as a preview until
   [the list in docs/UNIVERSAL.md](docs/UNIVERSAL.md#9-before-real-use) is done.
 - **Being away can cost you.** If you took an offer and the other side has collected, your wallet must be opened again
   before their refund time (twelve hours by default) to collect yours. The app shows the time. Nothing can press the
@@ -264,7 +265,8 @@ There is no analytics, no cookies and no third-party script.
 | Bitcoin Ordinals | `https://ordinals.com` (any ord server with its JSON API) | inscriptions, and what each coin carries |
 
 The other networks each use one public, key-free server (an Esplora API or Blockbook for Litecoin and Dogecoin, plain
-JSON-RPC for the EVM networks, one read each for the rest). The defaults are in `src/chain/endpoints.ts`, and each can
+JSON-RPC for the EVM networks, one read each for the rest). A server that fails is shown as that, never as a balance of
+zero. The defaults are in `src/chain/endpoints.ts`, and each can
 be replaced in Settings.
 
 All three can be changed in Settings. Network parameters for GlobalBoost (address prefixes `gb1`, `X`/`Y`, WIF `0x80`)
@@ -273,8 +275,8 @@ match GlobalBoost Core 25 and the other GlobalBoost wallets. The smallest unit o
 ## Ordinals safety
 
 `src/core/tx.ts` splits coins into money and held coins. A coin is held when the indexer says it carries an inscription
-or runes. On Bitcoin, where a second server answers that question, a coin that could not be checked is also held if it
-is small enough to be postage (10,000 sats or less), and the app says so.
+or runes. On Bitcoin, where a second server answers that question, a coin that could not be checked is held as well,
+whatever its size, until the server answers. The app says so.
 
 - Payments only ever spend money coins.
 - Sending an inscription puts its coin first and pays it out whole as the first output, so the inscribed unit keeps
@@ -337,6 +339,8 @@ npm test
 - `tests/mesh-node.test.ts` meeting, relaying, crowds, fragments and lost links, with a strict model of a Bitchat phone.
 - `tests/energy.test.ts` cards, handed-over payments, and pools with independently checked signatures.
 - `tests/nostr.test.ts` far delivery against the official NIP-44 vector.
+- `tests/swap*.test.ts`, `tests/evm.test.ts`, `tests/chainkeys.test.ts`, `tests/adapters.test.ts`,
+  `tests/live-review.test.ts` the other networks and the swaps: [docs/UNIVERSAL.md](docs/UNIVERSAL.md#8-how-it-was-tested-and-what-was-not) says what each proves.
 - `tests/exchange.test.ts` the whole wallet in a room of people: giving, asking, tabs, offline payments, pools, going dark.
 
 ## Status

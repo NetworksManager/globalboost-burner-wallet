@@ -1,7 +1,8 @@
 /**
- * What the live review of PR #4 found (commit 2c7010a), one test per finding,
- * against stand-ins that have only the routes the real servers have
- * (helpers/servers.ts). Each of these failed on that commit.
+ * What the live review of PR #4 found (commit 2c7010a), one test or more per
+ * finding, against stand-ins that have only the routes the real servers have
+ * (helpers/servers.ts). The cases that first reproduced the findings all
+ * failed on that commit; the rest pin down the fixes.
  */
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sha256 } from '@noble/hashes/sha2.js';

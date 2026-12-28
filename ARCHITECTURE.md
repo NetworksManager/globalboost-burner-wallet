@@ -362,7 +362,7 @@ The Android app was read to confirm behaviour (relay rules, write handling). No 
 
 **Checked:**
 
-- 110 automated tests for what this document describes (208 in all, with the multi-chain layer). Among them: Bitchat's published wire-format vectors, the published Noise XX vectors, the official
+- 110 automated tests for what this document describes (267 in all, with the multi-chain layer). Among them: Bitchat's published wire-format vectors, the published Noise XX vectors, the official
   NIP-44 vector, and pool signatures against an independently written BIP341 hash.
 - The whole wallet in a room of six over three hops: meeting, giving, asking, tabs that respect limits and presence,
   chained offline payments that settle later, a pool that fills, going dark. One test watches the balance the entire time

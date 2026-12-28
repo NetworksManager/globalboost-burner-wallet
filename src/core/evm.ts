@@ -208,6 +208,8 @@ export const erc20 = {
 };
 
 export const erc721 = {
+  /** Moves a token without asking whoever receives it. Only for tokens that do not have the safe transfer (see chain/evm.ts, Hedera). */
+  transferFrom: (from: string, to: string, tokenId: bigint) => callData('transferFrom(address,address,uint256)', [from, to, tokenId]),
   ownerOf: (tokenId: bigint) => callData('ownerOf(uint256)', [tokenId]),
   tokenURI: (tokenId: bigint) => callData('tokenURI(uint256)', [tokenId]),
   /** The safe transfer: a contract that receives it is told, which is how a swap lock is made in one step. */

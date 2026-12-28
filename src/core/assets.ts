@@ -39,6 +39,13 @@ export interface NetDef {
   key: 'root' | KeyLabel;
   /** EIP-155 chain id. */
   chainId?: number;
+  /**
+   * How many of the wallet's smallest units make up one of the chain's own,
+   * where the two differ. Hedera counts HBAR in 8 decimals, and so does every
+   * contract there. Its relay speaks in 18 to look like other EVM networks, and
+   * drops whatever does not fit.
+   */
+  coinUnit?: bigint;
   level: Level;
   swap: SwapPath;
   /** One plain line about a limit worth knowing before using the network. */
@@ -57,7 +64,7 @@ export const NETS: Record<NetId, NetDef> = {
   bsc: { id: 'bsc', family: 'evm', name: 'BNB Smart Chain', ticker: 'BNB', decimals: 18, key: 'evm', chainId: 56, level: 'full', swap: 'contract', explorer: { tx: 'https://bscscan.com/tx/{}', address: 'https://bscscan.com/address/{}' } },
   avax: { id: 'avax', family: 'evm', name: 'Avalanche', ticker: 'AVAX', decimals: 18, key: 'evm', chainId: 43114, level: 'full', swap: 'contract', note: 'The C-Chain, where Avalanche tokens and NFTs live.', explorer: { tx: 'https://snowtrace.io/tx/{}', address: 'https://snowtrace.io/address/{}' } },
   hyper: { id: 'hyper', family: 'evm', name: 'Hyperliquid', ticker: 'HYPE', decimals: 18, key: 'evm', chainId: 999, level: 'full', swap: 'contract', note: 'HYPE on HyperEVM. Balances on the Hyperliquid exchange itself (HyperCore) are not shown and cannot be swapped trustlessly.', explorer: { tx: 'https://hyperevmscan.io/tx/{}', address: 'https://hyperevmscan.io/address/{}' } },
-  hedera: { id: 'hedera', family: 'evm', name: 'Hedera', ticker: 'HBAR', decimals: 18, key: 'evm', chainId: 295, level: 'full', swap: 'contract', note: "Through Hedera's EVM relay. The address becomes an account with its first deposit, and some exchanges only pay to 0.0.x account numbers.", explorer: { tx: 'https://hashscan.io/mainnet/transaction/{}', address: 'https://hashscan.io/mainnet/account/{}' } },
+  hedera: { id: 'hedera', family: 'evm', name: 'Hedera', ticker: 'HBAR', decimals: 18, coinUnit: 10n ** 10n, key: 'evm', chainId: 295, level: 'full', swap: 'contract', note: "Through Hedera's EVM relay. The address becomes an account with its first deposit, and some exchanges only pay to 0.0.x account numbers.", explorer: { tx: 'https://hashscan.io/mainnet/transaction/{}', address: 'https://hashscan.io/mainnet/account/{}' } },
   tron: { id: 'tron', family: 'tron', name: 'Tron', ticker: 'TRX', decimals: 6, key: 'tron', level: 'watch', swap: 'next', explorer: { tx: 'https://tronscan.org/#/transaction/{}', address: 'https://tronscan.org/#/address/{}' } },
   sol: { id: 'sol', family: 'solana', name: 'Solana', ticker: 'SOL', decimals: 9, key: 'sol', level: 'watch', swap: 'next', explorer: { tx: 'https://solscan.io/tx/{}', address: 'https://solscan.io/account/{}' } },
   near: { id: 'near', family: 'near', name: 'NEAR', ticker: 'NEAR', decimals: 24, key: 'near', level: 'watch', swap: 'next', note: 'An implicit account: 64 hex characters. It exists once something is sent to it.', explorer: { tx: 'https://nearblocks.io/txns/{}', address: 'https://nearblocks.io/address/{}' } },
@@ -102,8 +109,8 @@ export const ASSETS: AssetDef[] = [
   token('AAVE', 'Aave', 'eth', '0x7Fc66500c84A76Ad7e9c93437bFc5Ac33E2DDaE9', 18),
   token('PEPE', 'Pepe', 'eth', '0x6982508145454Ce325dDbE47a25d4ec3d2311933', 18),
   token('SHIB', 'Shiba Inu', 'eth', '0x95aD61b0a150d79219dCF64E1E6Cc01f0B64C4cE', 18),
-  token('USDT', 'Tether', 'bsc', '0x55d398326f99059fF775485246999027B3197955', 18),
-  token('USDC', 'USD Coin', 'bsc', '0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d', 18),
+  token('USDT', 'Tether, Binance-Peg', 'bsc', '0x55d398326f99059fF775485246999027B3197955', 18),
+  token('USDC', 'USD Coin, Binance-Peg', 'bsc', '0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d', 18),
   token('CAKE', 'PancakeSwap', 'bsc', '0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82', 18),
   token('USDT', 'Tether', 'avax', '0x9702230A8Ea53601f5cD2dc00fDBc13d4dF4A8c7', 6),
   token('USDC', 'USD Coin', 'avax', '0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E', 6),
@@ -128,6 +135,12 @@ export function formatUnits(amount: bigint, decimals: number, maxDecimals = deci
   const whole = s.slice(0, s.length - decimals).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   const frac = s.slice(s.length - decimals).slice(0, maxDecimals).replace(/0+$/, '');
   return (neg ? '-' : '') + whole + (frac ? '.' + frac : '');
+}
+
+/** Why an amount of a network's own coin cannot exist there, or null. */
+export function coinAmountProblem(net: NetId, amount: bigint): string | null {
+  const { coinUnit, ticker, decimals } = NETS[net];
+  return coinUnit && amount % coinUnit !== 0n ? `${ticker} has ${decimals - (coinUnit.toString().length - 1)} decimal places. That amount has more.` : null;
 }
 
 /** Reads what a person typed. Returns null for anything that is not a plain positive amount with at most `decimals` places. */

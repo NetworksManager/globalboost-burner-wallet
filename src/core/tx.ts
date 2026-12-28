@@ -28,8 +28,14 @@ export interface UtxoInscription {
   kind?: string;
 }
 
-/** 'pledged': promised to an energy pool (see energy/pool.ts). Spending it takes the pledge back. */
-export type HoldReason = 'inscription' | 'runes' | 'small' | 'immature' | 'unconfirmed' | 'pledged';
+/**
+ * 'pledged': promised to an energy pool (see energy/pool.ts). Spending it takes the pledge back.
+ * 'small' and 'unchecked': nobody could say whether the coin carries an inscription ('small' when it is also the size of postage).
+ */
+export type HoldReason = 'inscription' | 'runes' | 'small' | 'unchecked' | 'immature' | 'unconfirmed' | 'pledged';
+
+/** Coins held back because they carry something, or may. A sweep forwards them whole, one output each. */
+export const carriesOrMay = (u: Pick<Utxo, 'hold'>): boolean => u.hold === 'inscription' || u.hold === 'runes' || u.hold === 'small' || u.hold === 'unchecked';
 
 export interface Utxo {
   txid: string;
@@ -297,7 +303,10 @@ export async function buildPayment<C extends UtxoChainId = ChainId>(p: PaymentRe
   const warnings: string[] = [];
   const ticker = CHAINS[p.chain].ticker;
   if (mine.has(p.to)) warnings.push('This address belongs to this burner. You are sending to yourself.');
-  if (total === 0) throw new TxError(`This burner has no ${ticker} it can spend yet.`, 'funds');
+  const waiting = sum(p.utxos.filter((u) => u.hold === 'unchecked'));
+  // Money that is there but not cleared yet: say so, or the balance on screen and the error contradict each other.
+  const why = waiting > 0 ? ` Another ${formatCoin(waiting)} ${ticker} is held back until the Ordinals server says it carries no inscription. Refresh to ask again.` : '';
+  if (total === 0) throw new TxError(`This burner has no ${ticker} it can spend yet.${why}`, 'funds');
 
   if (p.amount === 'max') {
     const raw = await loadRaw(coins, p.getRawTx);
@@ -328,7 +337,7 @@ export async function buildPayment<C extends UtxoChainId = ChainId>(p: PaymentRe
     }
   }
   if (total <= p.amount) {
-    throw new TxError(`Not enough ${ticker}. This burner can spend ${formatCoin(total)} ${ticker}, and the network fee comes out of that.`, 'funds');
+    throw new TxError(`Not enough ${ticker}. This burner can spend ${formatCoin(total)} ${ticker}, and the network fee comes out of that.${why}`, 'funds');
   }
   throw new TxError(`Not enough ${ticker} to cover the amount and the network fee. Try a smaller amount or send the maximum.`, 'funds');
 }
@@ -409,7 +418,8 @@ export async function buildSweep<C extends UtxoChainId = ChainId>(p: SweepReques
   const ordTo = p.ordinalsTo || p.to;
   requireAddress(ordTo, p.chain);
   const ticker = CHAINS[p.chain].ticker;
-  const held = p.includeHeld ? p.utxos.filter((u) => u.hold === 'inscription' || u.hold === 'runes' || u.hold === 'small') : [];
+  const held = p.includeHeld ? p.utxos.filter(carriesOrMay) : [];
+  const unchecked = held.some((u) => u.hold === 'unchecked');
   const coins = moneyCoins(p.utxos);
   const inputs = [...held, ...coins];
   if (inputs.length === 0) throw new TxError(`There is nothing to sweep on ${CHAINS[p.chain].name}.`, 'funds');
@@ -417,8 +427,8 @@ export async function buildSweep<C extends UtxoChainId = ChainId>(p: SweepReques
   const heldOut: DraftOutput[] = held.map((u) => ({ address: ordTo, value: u.value, role: 'inscription', inscriptions: u.inscriptions.map((i) => i.id) }));
   const money = sum(coins);
   const warnings: string[] = [];
-  if (held.some((u) => u.hold === 'small')) {
-    warnings.push('Small coins that could not be checked for inscriptions are forwarded untouched, one output each.');
+  if (unchecked || held.some((u) => u.hold === 'small')) {
+    warnings.push(`${unchecked ? 'Coins' : 'Small coins'} that could not be checked for inscriptions are forwarded untouched, one output each.`);
   }
 
   // With a money output.
@@ -437,6 +447,7 @@ export async function buildSweep<C extends UtxoChainId = ChainId>(p: SweepReques
       warnings.push(`The remaining ${ticker} is smaller than the fee to move it, so it pays the fee.`);
       return toPlan(p.chain, 'sweep', p.key, inputs, heldOut, bare, p.feeRate, warnings);
     }
+    if (unchecked) throw new TxError(`The Ordinals server has not said yet what is on your coins, so none of them can pay the fee. Refresh and try again in a moment.`, 'funds');
     throw new TxError(`Not enough ${ticker} to pay the fee for moving ${held.length} held coin${held.length === 1 ? '' : 's'}. Add a little ${ticker}, or sweep without them.`, 'funds');
   }
   throw new TxError(`The ${ticker} left in this burner is smaller than the network fee to move it.`, 'funds');

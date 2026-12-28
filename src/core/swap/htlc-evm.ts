@@ -29,8 +29,14 @@ export interface EvmLock {
   token: string;
   /** ERC-721 and ERC-1155 token id; 0 otherwise. */
   tokenId: bigint;
-  /** Smallest units; 1 for an ERC-721. */
+  /** Smallest units as the contract sees them; 1 for an ERC-721. */
   amount: bigint;
+  /**
+   * For the chain's own coin, where the contract counts it in other units than
+   * the transaction does (Hedera): what to multiply `amount` by for the value
+   * that goes into the transaction. The lock's id never includes it.
+   */
+  coinScale?: bigint;
   /** SHA-256 of the secret, 32 bytes. */
   hash: Uint8Array;
   /** Unix seconds. */
@@ -67,7 +73,7 @@ export function lockCalls(l: EvmLock, currentAllowance = 0n): EvmCall[] {
   if (l.amount <= 0n) throw new Error('Nothing to lock.');
   switch (l.kind) {
     case 'native':
-      return [{ to: l.contract, value: l.amount, data: callData('lockNative(address,bytes32,uint64)', [l.recipient, l.hash, BigInt(l.timelock)]) }];
+      return [{ to: l.contract, value: l.amount * (l.coinScale ?? 1n), data: callData('lockNative(address,bytes32,uint64)', [l.recipient, l.hash, BigInt(l.timelock)]) }];
     case 'erc20': {
       const calls: EvmCall[] = [];
       if (currentAllowance < l.amount) {

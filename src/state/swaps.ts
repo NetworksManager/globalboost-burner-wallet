@@ -9,15 +9,20 @@
  *   sendLock()     broadcasts exactly what was previewed
  *   act()          collects or refunds when the engine says so. Both only ever move
  *                  an asset to this burner, so they run without another prompt
+ *   tendSwaps()    does that for every open swap while the wallet is open
  *
  * A record holds the offer or terms as text, the nonce the maker's secret is
- * derived from, and the ids of what was sent. No secret is stored. Everything
- * else is read from the chains each time, so a reload loses nothing.
+ * derived from, what was sent, and where the locks sit, so a lock is read
+ * directly and never has to be searched for twice. No secret is stored before a
+ * chain has shown it to everyone. What happened is read from the chains each
+ * time, each side by itself: a reload loses nothing, and trouble with one chain
+ * does not hold up the other.
  */
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { hex } from '@scure/base';
 import { providerFor, utxoProviderFor } from '../chain';
 import { demoFaucet } from '../chain/demo';
+import { HttpError } from '../chain/http';
 import { DEMO_NFT, demoCredit, demoLock, demoSetLock, demoSetNftOwner } from '../chain/demo-multi';
 import { assetsOn, formatUnits, isEvm, isUtxo, NETS, type EvmNetId, type NetId } from '../core/assets';
 import { randomBytes } from '../core/crypto';
@@ -25,7 +30,7 @@ import { deriveSwapSecret } from '../core/derive';
 import { abiWords, contractAddress, erc20, evmAddressOf, wordToBig } from '../core/evm';
 import { defaultAddress, hexToBytes, publicKey } from '../core/keys';
 import { CHAINS, type ChainId, type UtxoChainId } from '../core/networks';
-import { nextStep, type LockView, type Outcome, type Role, type Step, type SwapView } from '../core/swap/engine';
+import { nextStep, NO_LOCK, unreadLock, type LockView, type Outcome, type Role, type Step } from '../core/swap/engine';
 import { deployData, evmLockId, isBurnerHtlc, lockCalls, redeemCall, refundCall } from '../core/swap/htlc-evm';
 import { buildRedeem, buildRefund, htlcAddress, suggestedReserve, type HtlcCoin } from '../core/swap/htlc-utxo';
 import { acceptOffer, decodeOffer, decodeTerms, encodeOffer, encodeTerms, evmLock, hashOfSecret, offerProblem, POLICY, storedOffer, storedTerms, termsMatchOffer, utxoLock, utxoLockValue, type Party, type Side, type SwapItem, type SwapOffer, type SwapTerms } from '../core/swap/terms';
@@ -50,13 +55,37 @@ export interface SwapRecord {
   last?: { do: Step['do']; text: string; at: number; outcome?: Outcome; until?: number; side?: Side };
   /** What this wallet sent for the swap. */
   txs: { what: 'approve' | 'lock' | 'collect' | 'refund'; net: NetId; id: string; at: number }[];
+  /** On a Bitcoin-style chain, the output each lock sits in. `raw` is the signed transaction that made this wallet's own, kept so it can be sent again. */
+  coins?: Partial<Record<Side, HtlcCoin & { raw?: string }>>;
+  /** The secret, hex, once a chain has shown it to everyone. */
+  secret?: string;
+  /** Why the last try to collect or refund did not work, in words. */
+  trouble?: string;
   /** Made-up counterparty, demo data only. */
   demo?: boolean;
 }
 
 const now = () => Math.floor(Date.now() / 1000);
 const isDemo = () => getState().settings.demo;
-const views = new Map<string, { give: LockView & { coin?: HtlcCoin }; want: LockView & { coin?: HtlcCoin } }>();
+type Seen = LockView & { coin?: HtlcCoin };
+/** Swaps this wallet is working on at this moment. One job at a time for each: two ticks must never collect twice. */
+const busy = new Map<string, { locking: boolean; over: Promise<unknown> }>();
+async function alone<T>(id: string, locking: boolean, job: () => Promise<T>): Promise<T> {
+  const running = job();
+  busy.set(id, { locking, over: running.catch(() => undefined) });
+  try {
+    return await running;
+  } finally {
+    busy.delete(id);
+  }
+}
+/** How long one chain may take before the other side goes ahead without it. */
+const PATIENCE = 30_000;
+/** How long something sent may wait for a block before it counts as gone. */
+const IN_FLIGHT = 15 * 60_000;
+
+/** A broadcast that failed without the network saying no: the transaction may well be out there. */
+const maybeSent = (e: unknown) => e instanceof HttpError && (e.status === 0 || e.status === 408 || e.status >= 500);
 
 const patch = (id: string, p: Partial<SwapRecord> | ((r: SwapRecord) => Partial<SwapRecord>)) => setMulti((s) => ({ swaps: s.swaps.map((r) => (r.id === id ? { ...r, ...(typeof p === 'function' ? p(r) : p) } : r)) }));
 export const swapById = (id: string): SwapRecord | undefined => getMulti().swaps.find((r) => r.id === id);
@@ -107,6 +136,15 @@ function contractsFor(items: SwapItem[]): Partial<Record<EvmNetId, string>> {
   return out;
 }
 
+/** Refuses an asset that cannot go into a lock, before anybody agrees to a swap with it. */
+async function checkLockable(accountId: string, items: SwapItem[]): Promise<void> {
+  for (const i of items) {
+    if (i.kind !== 'token' && i.kind !== 'nft' && i.kind !== 'multi') continue;
+    const why = await adapterOf(i.net, accountId).whyNotLockable?.(i.contract);
+    if (why) throw new Error(why);
+  }
+}
+
 /* ---------------- making and accepting ---------------- */
 
 /** For an inscription this burner gives: the coin that carries it now, and a reserve for moving it out of the lock. */
@@ -141,6 +179,7 @@ export async function makeOffer(input: { give: SwapItem; want: SwapItem; takerWi
   };
   const problem = offerProblem(offer, now());
   if (problem) throw new Error(problem);
+  if (!isDemo()) await checkLockable(account.id, [input.give, input.want]);
   const record: SwapRecord = { id: hash, accountId: account.id, role: 'maker', offer: encodeOffer(offer), nonce: hex.encode(nonce), createdAt: Date.now(), txs: [], ...(isDemo() ? { demo: true } : {}) };
   setMulti((s) => ({ swaps: [record, ...s.swaps].slice(0, 60) }));
   if (isDemo()) setTimeout(() => demoAccept(record.id), 1400);
@@ -158,6 +197,7 @@ export async function acceptSwap(offerText: string): Promise<SwapRecord> {
   if (swapById(offer.hash)) throw new Error('This offer is already one of your swaps.');
   const taker: Party = { give: await identity(account.id, offer.give.net), want: await identity(account.id, offer.want.net) };
   const terms = acceptOffer(offer, taker, now());
+  await checkLockable(account.id, [offer.give, offer.want]);
   const record: SwapRecord = { id: offer.hash, accountId: account.id, role: 'taker', offer: offerText.trim(), terms: encodeTerms(terms), createdAt: Date.now(), txs: [] };
   setMulti((s) => ({ swaps: [record, ...s.swaps].slice(0, 60) }));
   return record;
@@ -176,7 +216,6 @@ export function adoptTerms(text: string): SwapRecord {
 
 export function forgetSwap(id: string): void {
   setMulti((s) => ({ swaps: s.swaps.filter((r) => r.id !== id) }));
-  views.delete(id);
 }
 
 /** Swaps of a burner that still have something locked or still need this wallet to act. */
@@ -186,18 +225,88 @@ export function openSwaps(accountId: string | null): SwapRecord[] {
 
 /* ---------------- looking ---------------- */
 
+/** One side of a swap as its chain shows it. A chain that fails, or takes too long, comes back as 'unknown' and says why. */
+async function readSide(record: SwapRecord, terms: SwapTerms, side: Side): Promise<Seen> {
+  // In the demo the locks live in memory, on every network alike.
+  if (record.demo) return demoLock(record.id, side);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<Seen>((done) => (timer = setTimeout(() => done(unreadLock('the server took too long to answer')), PATIENCE)));
+  try {
+    return await Promise.race([adapterOf(terms[side].net, record.accountId).readLock(terms, side, record.coins?.[side]), late]);
+  } catch (e) {
+    return unreadLock((e as Error).message || 'the server did not answer');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const mySide = (r: SwapRecord): Side => (r.role === 'maker' ? 'give' : 'want');
+const lastSent = (r: SwapRecord, what: SwapRecord['txs'][number]['what']) => [...r.txs].reverse().find((t) => t.what === what);
+
 /** Reads both locks and asks the engine what to do. Returns null while an offer has no taker yet. */
-export async function look(id: string): Promise<{ step: Step; view: SwapView } | null> {
+export async function look(id: string): Promise<{ step: Step; view: { give: Seen; want: Seen } } | null> {
   const record = swapById(id);
   const terms = record && termsOf(record);
   if (!record || !terms) return null;
-  // In the demo the locks live in memory, on every network alike.
-  const [give, want] = await Promise.all((['give', 'want'] as Side[]).map((side) => (record.demo ? demoLock(id, side) : adapterOf(terms[side].net, record.accountId).readLock(terms, side))));
+  const [give, want] = await Promise.all([readSide(record, terms, 'give'), readSide(record, terms, 'want')]);
   const view = { give, want };
-  views.set(id, view);
-  const step = nextStep(record.role, terms, view, now());
-  patch(id, { last: { do: step.do, text: step.text, at: Date.now(), ...('outcome' in step ? { outcome: step.outcome } : {}), ...('until' in step && step.until ? { until: step.until } : {}), ...('side' in step ? { side: step.side } : {}) } });
+  // Somebody else can pay into the address of this wallet's lock before it does. That is not this wallet's lock.
+  const own = mySide(record);
+  if (!record.demo && isUtxo(terms[own].net) && view[own].state === 'open' && !view[own].ok && !lastSent(record, 'lock')) view[own] = NO_LOCK;
+  // What was learned is kept: where a lock sits once that is settled, and a secret once it is public.
+  const shown = give.secret ?? want.secret;
+  const settled = (['give', 'want'] as Side[]).filter((side) => view[side].coin && (side === own || (view[side].ok && view[side].confirmations > 0)));
+  const secret = record.secret ?? (shown ? hex.encode(shown) : undefined);
+  let step = nextStep(record.role, terms, view, now(), POLICY, { locked: !!lastSent(record, 'lock'), collected: !!lastSent(record, 'collect'), secret: !!secret });
+  // The engine reads "no lock" as "not locked yet". When this wallet did send one, that has to be cleared up first.
+  if (!record.demo && (step.do === 'lock' || (step.do === 'stop' && step.outcome === 'expired'))) {
+    const text = await missingLock(record, terms, step.do === 'lock');
+    if (text) step = { do: 'wait', text };
+  }
+  const moving = step.do === 'redeem' || step.do === 'refund';
+  patch(id, (r) => ({
+    coins: settled.reduce((all, side) => (all?.[side]?.txid === view[side].coin!.txid ? all : { ...all, [side]: view[side].coin! }), r.coins),
+    ...(secret ? { secret } : {}),
+    ...(moving ? {} : { trouble: undefined }),
+    last: { do: step.do, text: step.text, at: Date.now(), ...('outcome' in step ? { outcome: step.outcome } : {}), ...('until' in step && step.until ? { until: step.until } : {}), ...('side' in step ? { side: step.side } : {}) },
+  }));
   return { step, view };
+}
+
+/**
+ * This wallet sent its lock, and the chain does not show one. Says what is
+ * going on, or returns null when there is nothing on its way and the lock can
+ * be made (again). Locking twice is the one mistake this must never allow.
+ */
+async function missingLock(record: SwapRecord, terms: SwapTerms, resend: boolean): Promise<string | null> {
+  const sent = lastSent(record, 'lock');
+  const side = mySide(record);
+  const { net } = terms[side];
+  if (!sent) return null;
+  const { name } = NETS[net];
+  const age = Date.now() - sent.at;
+  const refund = side === 'give' ? terms.makerRefund : terms.takerRefund;
+  const waiting = `Your lock has been sent. Waiting for ${name} to show it.`;
+  let mined: boolean | null;
+  try {
+    mined = await adapterOf(net, record.accountId).isMined(sent.id);
+  } catch {
+    return waiting;
+  }
+  if (mined === false) return null; // it failed there, and nothing moved
+  if (mined || age < 60_000) return waiting; // it is in a block, or was only just sent: the server is behind
+  // Too late for this swap, but a lock that is out there can still get into a block, and then it has to come back.
+  if (!resend) return now() < refund + 3600 ? `The lock you sent is not on ${name}, and there is no time left to start. If it still gets into a block, it comes back to you at the refund time.` : null;
+  const raw = record.coins?.[side]?.raw;
+  // The lock contract refuses the same lock twice, so on an EVM network a second try after a while is safe.
+  if (!raw || !isUtxo(net)) return age < 2 * IN_FLIGHT ? waiting : null;
+  try {
+    await utxoProviderFor(net).broadcast(raw);
+    return `${name} had dropped your lock, so the same transaction was sent again. Waiting for ${name} to show it.`;
+  } catch (e) {
+    // Refused for good means its coins went elsewhere, and this lock can never happen. Anything else: it is still on its way.
+    return maybeSent(e) || /already|known|mempool/i.test((e as Error).message) || age < 2 * IN_FLIGHT ? waiting : null;
+  }
 }
 
 /* ---------------- locking ---------------- */
@@ -207,13 +316,21 @@ export type LockPreview =
   /** 'approve': a first transaction that only lets the lock contract take the tokens. The lock follows. */
   | { kind: 'evm'; id: string; side: Side; stage: 'approve' | 'lock'; plan: EvmPlan };
 
+/** Looks once more, right before a lock is built or sent: a preview can stay open for hours, and a button can be pressed twice. */
+async function stillToLock(id: string): Promise<void> {
+  const seen = await look(id);
+  if (seen?.step.do !== 'lock') throw new Error(seen?.step.text ?? 'This swap has not been accepted yet.');
+}
+
 /** Builds and signs this wallet's lock so it can be shown in full. Nothing is sent. */
 export async function prepareLock(id: string): Promise<LockPreview> {
   const record = swapById(id);
   const terms = record && termsOf(record);
   if (!record || !terms) throw new Error('This swap has not been accepted yet.');
-  const side: Side = record.role === 'maker' ? 'give' : 'want';
+  await stillToLock(id);
+  const side = mySide(record);
   const item = terms[side];
+  await checkLockable(record.accountId, [item]);
   if (isUtxo(item.net)) {
     const chain = item.net;
     const h = utxoLock(terms, side);
@@ -247,22 +364,36 @@ export async function prepareLock(id: string): Promise<LockPreview> {
 
 /** Broadcasts a lock exactly as previewed. After an approval, call prepareLock again for the lock itself. */
 export async function sendLock(p: LockPreview): Promise<string> {
-  const record = swapById(p.id)!;
-  const terms = termsOf(record)!;
-  const item = terms[p.side];
-  let txid: string;
-  if (p.kind === 'utxo') {
-    if (p.chain === 'bsty' || p.chain === 'btc') txid = await sendPlan(p.plan as TxPlan, { accountId: record.accountId, label: 'Locked for a swap', kind: item.kind === 'inscription' ? 'ordinal-sent' : 'sent' });
-    else txid = (await utxoProviderFor(p.chain).broadcast(p.plan.hex)) || p.plan.txid;
-  } else {
-    txid = await sendEvm(p.plan);
-    if (p.stage === 'approve') await waitMined(record.accountId, item.net, txid);
+  // The page looks at the chains every few seconds by itself. Let that finish; only a second press is refused.
+  for (let other = busy.get(p.id); other; other = busy.get(p.id)) {
+    if (other.locking) throw new Error('This is being sent already.');
+    await other.over;
   }
-  const what = p.kind === 'evm' && p.stage === 'approve' ? 'approve' : 'lock';
-  patch(p.id, (r) => ({ txs: [...r.txs, { what, net: item.net, id: txid, at: Date.now() }] }));
-  markUsed(record.accountId);
-  if (record.demo && what === 'lock') demoAfterLock(record, terms, p.side);
-  return txid;
+  return alone(p.id, true, async () => {
+    await stillToLock(p.id);
+    const record = swapById(p.id)!;
+    const terms = termsOf(record)!;
+    const item = terms[p.side];
+    const what = p.kind === 'evm' && p.stage === 'approve' ? 'approve' : 'lock';
+    let txid = p.kind === 'utxo' ? p.plan.txid : p.plan.signed.hash;
+    try {
+      if (p.kind === 'evm') txid = await sendEvm(p.plan);
+      else if (p.chain === 'bsty' || p.chain === 'btc') txid = await sendPlan(p.plan as TxPlan, { accountId: record.accountId, label: 'Locked for a swap', kind: item.kind === 'inscription' ? 'ordinal-sent' : 'sent' });
+      else txid = (await utxoProviderFor(p.chain).broadcast(p.plan.hex)) || p.plan.txid;
+    } catch (e) {
+      // No answer is not a no. The lock is noted as sent, so it is looked for and never made a second time.
+      if (what !== 'lock' || !maybeSent(e)) throw e;
+    }
+    patch(p.id, (r) => ({
+      txs: [...r.txs, { what, net: item.net, id: txid, at: Date.now() }],
+      // The builder always puts the lock first (core/tx.ts buildLock).
+      ...(p.kind === 'utxo' ? { coins: { ...r.coins, [p.side]: { txid, vout: 0, value: p.plan.outputs[0].value, raw: p.plan.hex } } } : {}),
+    }));
+    if (what === 'approve') await waitMined(record.accountId, item.net, txid);
+    markUsed(record.accountId);
+    if (record.demo && what === 'lock') demoAfterLock(record, terms, p.side);
+    return txid;
+  });
 }
 
 /* ---------------- collecting and refunding ---------------- */
@@ -270,44 +401,111 @@ export async function sendLock(p: LockPreview): Promise<string> {
 /**
  * Does what the engine says when that is collecting or refunding. Returns
  * true when a transaction went out. Both only ever pay this burner, so they
- * need no prompt; the lock was the decision.
+ * need no prompt; the lock was the decision. What goes wrong is kept with the
+ * swap, so the screen can say it, and is tried again on the next round.
  */
 export async function act(id: string): Promise<boolean> {
-  const seen = await look(id);
-  const record = swapById(id);
-  const terms = record && termsOf(record);
-  if (!seen || !record || !terms || (seen.step.do !== 'redeem' && seen.step.do !== 'refund')) return false;
-  const { step } = seen;
+  if (busy.has(id)) return false;
+  return alone(id, false, async () => {
+    const seen = await look(id);
+    if (!seen || (seen.step.do !== 'redeem' && seen.step.do !== 'refund')) return false;
+    try {
+      const sent = await settle(swapById(id)!, seen.step, seen.view);
+      patch(id, { trouble: undefined });
+      return sent;
+    } catch (e) {
+      patch(id, { trouble: inWords(e as Error) });
+      throw e;
+    }
+  });
+}
+
+/** Networks compare a refund time with the middle of their last eleven blocks, which runs behind the clock on the wall. */
+const inWords = (e: Error) => (/non-?final|locktime/i.test(e.message) ? 'The refund time has passed, but the network goes by the time of its last blocks and is a little behind. The wallet keeps trying until it agrees.' : (e.message || 'It did not work').replace(/([^.!?])$/, '$1.'));
+
+async function settle(record: SwapRecord, step: Extract<Step, { do: 'redeem' | 'refund' }>, view: { give: Seen; want: Seen }): Promise<boolean> {
+  const terms = termsOf(record)!;
   const item = terms[step.side];
-  const view = views.get(id)![step.side];
-  const secret = step.do === 'redeem' ? (record.role === 'maker' ? await withKey(record.accountId, ({ priv }) => deriveSwapSecret(priv, hexToBytes(record.nonce!))) : seen.view.want.secret) : null;
-  if (step.do === 'redeem' && !secret) return false;
+  const what = step.do === 'redeem' ? 'collect' : 'refund';
+  // Sent already, and the chain does not show it yet? Then it is on its way, and a second one would only cost a fee.
+  const before = lastSent(record, what);
+  if (before && !record.demo && Date.now() - before.at < IN_FLIGHT) {
+    const mined = await adapterOf(item.net, record.accountId).isMined(before.id).catch(() => null);
+    if (mined !== false || Date.now() - before.at < 120_000) {
+      patch(record.id, (r) => ({ last: { ...r.last!, do: 'wait', text: `${what === 'collect' ? 'Your side is on its way to you' : 'Your lock is on its way back'}. Waiting for ${NETS[item.net].name} to include it in a block.` } }));
+      return false;
+    }
+  }
+  let secret: Uint8Array | null = null;
+  if (step.do === 'redeem') {
+    secret = record.role === 'maker' ? await withKey(record.accountId, ({ priv }) => deriveSwapSecret(priv, hexToBytes(record.nonce!))) : (view.want.secret ?? (record.secret ? hexToBytes(record.secret) : null));
+    if (!secret) throw new Error('The secret has not been read from the chain yet.');
+  }
   let txid: string;
+  let note = '';
+  const sent = async (id: string, job: Promise<string>) => {
+    try {
+      return (await job) || id;
+    } catch (e) {
+      if (!maybeSent(e)) throw e;
+      return id; // no answer: looked for before anything is sent again
+    }
+  };
   if (record.demo) txid = demoAct(record, terms, step.do, step.side, secret);
   else if (isUtxo(item.net)) {
     const chain = item.net;
-    if (!view.coin) return false;
+    const coin = view[step.side].coin;
+    if (!coin) throw new Error(`${CHAINS[chain].name} did not say which coin the lock is.`);
     const provider = utxoProviderFor(chain);
     const fees = await provider.getFees();
     const account = getState().accounts.find((a) => a.id === record.accountId)!;
     const to = defaultAddress(hexToBytes(account.pub), chain).address;
     const { keep } = utxoLockValue(item);
     const spend = await withKey(record.accountId, (key) => {
-      const base = { htlc: utxoLock(terms, step.side), coin: view.coin!, key, to, feeRate: Math.max(CHAINS[chain].minFeeRate, step.do === 'redeem' ? fees.fast : fees.normal), keep };
+      const base = { htlc: utxoLock(terms, step.side), coin, key, to, feeRate: Math.max(CHAINS[chain].minFeeRate, step.do === 'redeem' ? fees.fast : fees.normal), keep, capFee: true };
       return step.do === 'redeem' ? buildRedeem({ ...base, secret: secret! }) : buildRefund(base);
     });
-    txid = (await provider.broadcast(spend.hex)) || spend.txid;
+    if (spend.capped) note = ' Fees are high right now, and the lock only pays for a slower one, so this can take a while.';
+    txid = await sent(spend.txid, provider.broadcast(spend.hex));
     if (chain === 'bsty' || chain === 'btc') setTimeout(() => void refresh(record.accountId, [chain], { force: true }), 2500);
     else setTimeout(() => void refreshNet(record.accountId, chain), 2500);
   } else {
     const lock = evmLock(terms, step.side);
     const call = step.do === 'redeem' ? redeemCall(lock.contract, evmLockId(lock), secret!) : refundCall(lock.contract, evmLockId(lock));
-    txid = await sendEvm(await planEvm(record.accountId, item.net as EvmNetId, { kind: 'call', call }));
+    const plan = await planEvm(record.accountId, item.net as EvmNetId, { kind: 'call', call });
+    txid = await sent(plan.signed.hash, sendEvm(plan));
   }
-  patch(id, (r) => ({ txs: [...r.txs, { what: step.do === 'redeem' ? 'collect' : 'refund', net: item.net, id: txid, at: Date.now() }] }));
+  patch(record.id, (r) => ({ txs: [...r.txs, { what, net: item.net, id: txid, at: Date.now() }], last: { ...r.last!, text: r.last!.text + note } }));
   markUsed(record.accountId);
   toast(step.do === 'redeem' ? `Collected ${describeItem(item)}` : `Took back ${describeItem(item)}`, 'success');
   return true;
+}
+
+/**
+ * Moves every open swap along, whichever screen is showing. A swap needs this
+ * most when nobody is looking at it: once the secret is out, collecting has a
+ * deadline.
+ */
+export async function tendSwaps(): Promise<void> {
+  const { phase, settings, accounts } = getState();
+  if (phase !== 'ready' || settings.demo) return;
+  for (const r of getMulti().swaps) {
+    if (!r.terms || r.demo || r.last?.do === 'stop' || !lastSent(r, 'lock') || !accounts.some((a) => a.id === r.accountId)) continue;
+    await act(r.id).catch(() => false); // kept with the swap as `trouble`
+  }
+}
+
+/** Starts that, once a minute. The open swap's own page looks more often. */
+export function startSwaps(): void {
+  let running = false;
+  const round = () => {
+    if (running) return;
+    running = true;
+    void tendSwaps().finally(() => (running = false));
+  };
+  setInterval(round, 60_000);
+  window.addEventListener('online', () => setTimeout(round, 800));
+  round();
 }
 
 /* ---------------- the lock contract ---------------- */

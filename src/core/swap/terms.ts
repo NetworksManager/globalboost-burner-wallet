@@ -21,10 +21,10 @@ import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { base64urlnopad, hex, utf8 } from '@scure/base';
 import { parseEvmAddress } from '../addresses';
-import { isEvm, isUtxo, NETS, type EvmNetId, type NetId } from '../assets';
+import { coinAmountProblem, isEvm, isUtxo, NETS, type EvmNetId, type NetId } from '../assets';
 import type { UtxoChainId } from '../networks';
 import { ZERO_ADDRESS, type EvmLock } from './htlc-evm';
-import type { UtxoHtlc } from './htlc-utxo';
+import { minReserve, type UtxoHtlc } from './htlc-utxo';
 
 /** One side of a swap: the thing that gets locked. */
 export type SwapItem =
@@ -129,7 +129,8 @@ function itemProblem(i: SwapItem): string | null {
       if (!positive(i.amount)) return 'An amount is missing.';
       // Bitcoin-style amounts are plain numbers in the builders: stay inside what a number holds exactly.
       if (isUtxo(i.net) && i.amount > BigInt(Number.MAX_SAFE_INTEGER)) return 'An amount is out of range.';
-      return null;
+      // An amount the chain cannot hold exactly would be cut on the way in, and the lock would never match the terms.
+      return coinAmountProblem(i.net, i.amount);
     case 'token':
     case 'nft':
     case 'multi':
@@ -143,6 +144,7 @@ function itemProblem(i: SwapItem): string | null {
       if (!/^[0-9a-f]{64}i\d{1,10}$/.test(i.id)) return 'An inscription id is not valid.';
       if (!HEX64.test(i.coin.txid) || !Number.isSafeInteger(i.coin.vout) || i.coin.vout < 0 || !Number.isSafeInteger(i.coin.value) || i.coin.value <= 0) return 'The coin that carries the inscription is not described.';
       if (!Number.isSafeInteger(i.reserve) || i.reserve <= 0) return 'The lock needs a reserve to pay for moving the inscription.';
+      if (i.reserve < minReserve(i.net)) return 'The reserve is too small to move the inscription out of the lock again.';
       return null;
     default:
       return 'An unknown kind of asset.';
@@ -231,8 +233,11 @@ export function evmLock(t: SwapTerms, side: Side): EvmLock {
   const [sender, recipient] = side === 'give' ? [t.maker.give, t.taker.give] : [t.taker.want, t.maker.want];
   const base = { chainId: NETS[net].chainId!, contract: t.contracts[net]!, sender, recipient, hash: hex.decode(t.hash), timelock: side === 'give' ? t.makerRefund : t.takerRefund };
   switch (item.kind) {
-    case 'coin':
-      return { ...base, kind: 'native', token: ZERO_ADDRESS, tokenId: 0n, amount: item.amount };
+    case 'coin': {
+      // The contract records, hashes and pays out what it was sent in the chain's own unit. On Hedera that is not the relay's.
+      const coinScale = NETS[net].coinUnit;
+      return { ...base, kind: 'native', token: ZERO_ADDRESS, tokenId: 0n, ...(coinScale ? { amount: item.amount / coinScale, coinScale } : { amount: item.amount }) };
+    }
     case 'token':
       return { ...base, kind: 'erc20', token: item.contract, tokenId: 0n, amount: item.amount };
     case 'nft':

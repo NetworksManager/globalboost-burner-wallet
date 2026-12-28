@@ -93,15 +93,26 @@ export interface InscriptionTransfer {
 export interface TxDetail {
   txid: string;
   confirmed: boolean;
+  /** Block it is in. Null while it waits for one. */
+  height?: number | null;
   time: number | null;
   inputs: { address: string | null; scriptHex: string | null; value: number | null }[];
   outputs: { address: string | null; scriptHex: string; value: number }[];
 }
 
 export interface ProviderStatus {
-  /** False when inscriptions could not be checked, so small coins are held back. */
+  /** False when inscriptions could not be checked, so coins are held back. */
   ordinalsOk: boolean;
   note?: string;
+}
+
+/** An unspent output as the chain lists it: no opinion on what it carries. */
+export interface Unspent {
+  txid: string;
+  vout: number;
+  value: number;
+  /** Null while unconfirmed. */
+  height: number | null;
 }
 
 export interface ChainProvider<C extends UtxoChainId = ChainId> {
@@ -115,6 +126,10 @@ export interface ChainProvider<C extends UtxoChainId = ChainId> {
   /** Height of the newest block. With a transaction's own height it gives its confirmations. */
   getTipHeight(): Promise<number>;
   getTx(txid: string): Promise<TxDetail>;
+  /** Everything unspent at one address, unchecked. How a swap lock is found: what others send there cannot push it off the list. */
+  getUnspent(address: string): Promise<Unspent[]>;
+  /** The transaction that spent an output, waiting ones included, or null while nothing has. */
+  getOutspend(txid: string, vout: number): Promise<string | null>;
   /** Relays a signed transaction. Returns its id. */
   broadcast(hex: string): Promise<string>;
   getInscriptions(watch: WatchAddress[], search?: string): Promise<InscriptionCard<C>[]>;

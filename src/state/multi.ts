@@ -23,7 +23,7 @@ import { hexToBytes, parseAddress } from '../core/keys';
 import { CHAINS } from '../core/networks';
 import { buildPayment, type TxPlan } from '../core/tx';
 import { withKey } from './actions';
-import { getState, subscribe as subscribeMain, toast, type Account } from './store';
+import { chainData, getState, subscribe as subscribeMain, toast, type Account, type ChainData } from './store';
 import type { SwapRecord } from './swaps';
 
 export interface TrackedNft {
@@ -39,13 +39,15 @@ export interface MultiState {
   profiles: Record<string, Record<NetId, string>>;
   /** Smallest units as decimal strings, by burner and asset id. */
   balances: Record<string, Record<string, { amount: string; at: number }>>;
-  /** "burner:network" -> why the last read failed. */
+  /** "burner:network" -> why the last read failed, in whole or for some tokens. */
   errors: Record<string, string>;
+  /** "burner:network" -> assets the last read has no answer for, when it did get the coin itself. */
+  gaps: Record<string, string[]>;
   loading: Record<string, boolean>;
   tracked: Record<string, TrackedNft[]>;
   /** Servers the owner changed. Missing: the default. */
   endpoints: Partial<Record<EndpointKey, string>>;
-  /** The swap lock contract on each EVM network. */
+  /** The swap lock contract on each EVM network. Only the owner's own choices are saved: the defaults ship with the wallet, so a new one reaches everybody. */
   contracts: Partial<Record<EvmNetId, string>>;
   /** "Safe to leave" per asset, in smallest units as decimal strings. Unset: no line. */
   safe: Record<string, string>;
@@ -55,7 +57,7 @@ export interface MultiState {
 }
 
 const KEY = 'gbb:multi';
-const EMPTY: MultiState = { profiles: {}, balances: {}, errors: {}, loading: {}, tracked: {}, endpoints: {}, contracts: { ...SWAP_CONTRACTS }, safe: {}, used: {}, swaps: [] };
+const EMPTY: MultiState = { profiles: {}, balances: {}, errors: {}, gaps: {}, loading: {}, tracked: {}, endpoints: {}, contracts: { ...SWAP_CONTRACTS }, safe: {}, used: {}, swaps: [] };
 
 let state: MultiState = load();
 const listeners = new Set<() => void>();
@@ -66,7 +68,7 @@ function load(): MultiState {
     const raw = globalThis.localStorage?.getItem(KEY);
     if (!raw) return { ...EMPTY };
     const p = JSON.parse(raw) as Partial<MultiState>;
-    return { ...EMPTY, ...p, contracts: { ...SWAP_CONTRACTS, ...p.contracts }, errors: {}, loading: {} };
+    return { ...EMPTY, ...p, contracts: { ...SWAP_CONTRACTS, ...p.contracts }, errors: {}, gaps: {}, loading: {} };
   } catch {
     return { ...EMPTY };
   }
@@ -75,8 +77,9 @@ function load(): MultiState {
 function save(): void {
   saveTimer = null;
   try {
-    const { errors: _e, loading: _l, ...keep } = state;
-    globalThis.localStorage?.setItem(KEY, JSON.stringify(keep));
+    const { errors: _e, gaps: _g, loading: _l, ...keep } = state;
+    const contracts = Object.fromEntries(Object.entries(keep.contracts).filter(([net, at]) => at !== SWAP_CONTRACTS[net as EvmNetId]));
+    globalThis.localStorage?.setItem(KEY, JSON.stringify({ ...keep, contracts }));
   } catch {
     /* storage full or blocked: everything here can be read again from the chains */
   }
@@ -114,7 +117,7 @@ subscribeMain(() => {
   if (main.settings.demo !== wasDemo) {
     wasDemo = main.settings.demo;
     resetDemoMulti();
-    setMulti({ balances: {}, errors: {}, swaps: [], tracked: {} });
+    setMulti({ balances: {}, errors: {}, gaps: {}, swaps: [], tracked: {} });
   }
 });
 
@@ -164,14 +167,24 @@ async function readNet(accountId: string, net: NetId, tag: string): Promise<void
   setMulti((s) => ({ loading: { ...s.loading, [tag]: true } }));
   try {
     const profile = await ensureProfile(accountId);
-    const rows = await adapterOf(net, accountId).getBalance(profile[net], assetsOn(net));
+    const missed: string[] = [];
+    let why = '';
+    const rows = await adapterOf(net, accountId).getBalance(profile[net], assetsOn(net), (id, reason) => (missed.push(id), (why = reason)));
     const at = Date.now();
     setMulti((s) => {
-      const { [tag]: _gone, ...errors } = s.errors;
-      return { errors, balances: { ...s.balances, [accountId]: { ...s.balances[accountId], ...Object.fromEntries(rows.map((r) => [r.asset, { amount: r.amount.toString(), at }])) } } };
+      const { [tag]: _error, ...errors } = s.errors;
+      const { [tag]: _gap, ...gaps } = s.gaps;
+      if (missed.length) {
+        errors[tag] = `Could not read ${missed.map(tickerOf).join(', ')} just now. ${why}`;
+        gaps[tag] = missed;
+      }
+      return { errors, gaps, balances: { ...s.balances, [accountId]: { ...s.balances[accountId], ...Object.fromEntries(rows.map((r) => [r.asset, { amount: r.amount.toString(), at }])) } } };
     });
   } catch (e) {
-    setMulti((s) => ({ errors: { ...s.errors, [tag]: (e as Error).message || 'Could not load.' } }));
+    setMulti((s) => {
+      const { [tag]: _gap, ...gaps } = s.gaps;
+      return { gaps, errors: { ...s.errors, [tag]: (e as Error).message || 'Could not load.' } };
+    });
   } finally {
     setMulti((s) => ({ loading: { ...s.loading, [tag]: false } }));
   }
@@ -185,6 +198,34 @@ export const balanceOf = (s: MultiState, accountId: string | null, assetId: stri
   const b = accountId ? s.balances[accountId]?.[assetId] : undefined;
   return b ? BigInt(b.amount) : null;
 };
+
+/** A network that may hold something this wallet cannot tell. */
+export interface Unread {
+  net: NetId;
+  /** 'hidden': its balances cannot be read at all. 'never': not asked yet. 'old': the answer is too old to act on. 'failed': the server did not say. */
+  why: 'hidden' | 'never' | 'old' | 'failed';
+}
+
+/** How old an answer may be before somebody throws a key away on the strength of it. */
+const FRESH = 10 * 60_000;
+
+/** Every network whose balance is not known right now. An unread balance is not an empty one. */
+export function unreadNets(s: MultiState, accountId: string, home: (chain: 'bsty' | 'btc') => Pick<ChainData, 'updatedAt' | 'error'> = (c) => chainData(getState(), accountId, c), at = Date.now()): Unread[] {
+  const judge = (net: NetId): Unread['why'] | null => {
+    if (NETS[net].level === 'address') return 'hidden';
+    if (net === 'bsty' || net === 'btc') {
+      const { updatedAt, error } = home(net);
+      return error ? 'failed' : updatedAt === 0 ? 'never' : at - updatedAt > FRESH ? 'old' : null;
+    }
+    if (s.errors[`${accountId}:${net}`]) return 'failed';
+    const read = assetsOn(net).map((a) => s.balances[accountId]?.[a.id]);
+    return read.some((b) => !b) ? 'never' : read.some((b) => at - b.at > FRESH) ? 'old' : null;
+  };
+  return NET_IDS.flatMap((net) => {
+    const why = judge(net);
+    return why ? [{ net, why }] : [];
+  });
+}
 
 /** Notes that the burner was used just now. */
 export function markUsed(accountId: string): void {
@@ -209,7 +250,7 @@ export function saveEndpoints(e: Partial<Record<EndpointKey, string>>): void {
   const clean = Object.fromEntries(Object.entries(e).filter(([k, v]) => v && v.trim() && v.trim() !== NET_ENDPOINTS[k as EndpointKey])) as Partial<Record<EndpointKey, string>>;
   setNetEndpoints(clean);
   // Another server may say other things: forget what the old ones said.
-  setMulti({ endpoints: clean, balances: {}, errors: {} });
+  setMulti({ endpoints: clean, balances: {}, errors: {}, gaps: {} });
 }
 export { endpointOf };
 

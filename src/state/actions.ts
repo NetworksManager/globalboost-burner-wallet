@@ -14,7 +14,7 @@ import { dataOfScript, MAX_PAYMENT_NOTE_BYTES, openLinkNote, openPaymentNote, ou
 import { burnerHue, burnerName } from '../core/names';
 import { CHAIN_IDS, CHAINS, type AddrType, type ChainId } from '../core/networks';
 import { checkSession, recordSessionSpend, type Session } from '../core/sessions';
-import { buildInscriptionTransfer, buildPayment, buildSweep, moneyCoins, TxError, type KeyPair, type TxPlan, type Utxo } from '../core/tx';
+import { buildInscriptionTransfer, buildPayment, buildSweep, carriesOrMay, moneyCoins, TxError, type KeyPair, type TxPlan, type Utxo } from '../core/tx';
 import { buildClaimLink, buildNoteLink } from '../core/uri';
 import { makeBackup, readBackup, Vault, type BackupBurner, type BackupFile } from '../core/vault';
 import { formatCoin, withTicker } from '../core/format';
@@ -244,7 +244,14 @@ function overlayPending(accountId: string, chain: ChainId, utxos: Utxo[], pendin
   if (mine.length === 0) return utxos;
   const spent = new Set(mine.flatMap((p) => p.spent));
   const have = new Set(utxos.map((u) => `${u.txid}:${u.vout}`));
-  const out = utxos.filter((u) => !spent.has(`${u.txid}:${u.vout}`));
+  // An index only knows coins that are in a block. For change that is not, this wallet knows better than any index what it put there.
+  const made = new Map(mine.flatMap((p) => p.change).map((c) => [`${c.txid}:${c.vout}`, c]));
+  const out = utxos
+    .filter((u) => !spent.has(`${u.txid}:${u.vout}`))
+    .map((u) => {
+      const own = !u.confirmed && (u.hold === 'unchecked' || u.hold === 'small') ? made.get(`${u.txid}:${u.vout}`) : undefined;
+      return own ? { ...u, hold: own.hold, inscriptions: own.inscriptions } : u;
+    });
   for (const p of mine) {
     for (const c of p.change) {
       const k = `${c.txid}:${c.vout}`;
@@ -396,7 +403,7 @@ export function totalsOf(d = EMPTY_CHAIN, pending: Pending[] = [], accountId?: s
   const optimistic = pending.filter((p) => p.accountId === accountId && p.chain === chain && !p.seen).reduce((n, p) => n + p.item.delta, 0);
   const confirmed = d.balances.reduce((n, b) => n + b.confirmed, 0);
   const pend = d.balances.reduce((n, b) => n + b.pending, 0);
-  const held = d.utxos.filter((u) => u.hold === 'inscription' || u.hold === 'runes' || u.hold === 'small').reduce((n, u) => n + u.value, 0);
+  const held = d.utxos.filter(carriesOrMay).reduce((n, u) => n + u.value, 0);
   return { total: Math.max(0, confirmed + pend + optimistic), spendable: moneyCoins(d.utxos).reduce((n, u) => n + u.value, 0), held, pending: pend + optimistic };
 }
 
@@ -500,7 +507,7 @@ export async function sendPlan(plan: TxPlan, meta: SendMeta = {}): Promise<strin
     spent: plan.inputs.map((i) => `${i.txid}:${i.vout}`),
     change: plan.outputs.flatMap((o, vout): Utxo[] =>
       o.mine && o.address
-        ? [{ txid, vout, value: o.value, address: o.address, type: typeOfOwn(account, plan.chain, o.address), confirmed: false, height: null, inscriptions: o.inscriptions.map((id) => ({ id })), hold: o.inscriptions.length ? 'inscription' : undefined }]
+        ? [{ txid, vout, value: o.value, address: o.address, type: typeOfOwn(account, plan.chain, o.address), confirmed: false, height: null, inscriptions: o.inscriptions.map((id) => ({ id })), hold: o.inscriptions.length ? 'inscription' : o.role === 'inscription' ? 'unchecked' : undefined }]
         : [],
     ),
     item,

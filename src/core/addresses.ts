@@ -6,6 +6,7 @@
  * The Bitcoin family (GlobalBoost, Bitcoin, Litecoin, Dogecoin) lives in
  * keys.ts, as before. This file adds the rest.
  */
+import { ed25519 } from '@noble/curves/ed25519.js';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { blake2b } from '@noble/hashes/blake2.js';
 import { ripemd160 } from '@noble/hashes/legacy.js';
@@ -91,6 +92,27 @@ export function parseSolanaAddress(input: string): Uint8Array | null {
   } catch {
     return null;
   }
+}
+
+const TOKEN_PROGRAM = base58.decode('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+const TOKEN_ACCOUNT_PROGRAM = base58.decode('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL');
+
+/**
+ * Where an owner holds a token on Solana: the associated token account, whose
+ * address is a hash of the owner and the token. It must not be a point on the
+ * curve, so that no key can ever sign for it: a byte counts down from 255 until
+ * the hash is not one.
+ */
+export function solanaTokenAccount(owner: Uint8Array, mint: Uint8Array): string {
+  for (let bump = 255; bump >= 0; bump--) {
+    const h = sha256(concat(owner, TOKEN_PROGRAM, mint, new Uint8Array([bump]), TOKEN_ACCOUNT_PROGRAM, utf8.decode('ProgramDerivedAddress')));
+    try {
+      ed25519.Point.fromBytes(h, true);
+    } catch {
+      return base58.encode(h);
+    }
+  }
+  throw new Error('No token account address exists for that owner.');
 }
 
 /** NEAR: an implicit account is the public key in hex, 64 characters. */

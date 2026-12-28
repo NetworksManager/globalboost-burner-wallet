@@ -46,6 +46,7 @@ export function Assets() {
   const account = useAccount();
   const balances = useMulti((s) => (account ? s.balances[account.id] : undefined));
   const errors = useMulti((s) => s.errors);
+  const gaps = useMulti((s) => s.gaps);
   const loading = useMulti((s) => s.loading);
   const demo = useStore((s) => s.settings.demo);
   useEffect(() => {
@@ -75,7 +76,7 @@ export function Assets() {
                   <span className="grow">
                     <span style={{ fontWeight: 650 }}>{def.name}</span>
                     <span className="small faint clip" style={{ display: 'block' }}>
-                      {errors[`${account.id}:${n}`] ? 'Could not load' : tokens.length ? tokens.map((a) => a.ticker).join(', ') + ' and ' + def.ticker : level === 'address' ? 'Balance hidden by design' : def.ticker}
+                      {gaps[`${account.id}:${n}`] ? 'Some tokens could not be read' : errors[`${account.id}:${n}`] ? 'Could not load' : tokens.length ? tokens.map((a) => a.ticker).join(', ') + ' and ' + def.ticker : level === 'address' ? 'Balance hidden by design' : def.ticker}
                     </span>
                   </span>
                   <span className="num" style={{ fontSize: 'var(--t-md)' }}>

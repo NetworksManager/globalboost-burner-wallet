@@ -38,11 +38,21 @@ export class EvmChain {
     return createBlock({ header: { timestamp: BigInt(this.now), baseFeePerGas: 1_000_000_000n, gasLimit: 30_000_000n, number: 100n } }, { common: this.vm.common });
   }
 
-  async fund(address: string, wei: bigint): Promise<void> {
-    const a = createAddressFromString(address);
-    const account = (await this.vm.stateManager.getAccount(a)) ?? createAccount({});
-    account.balance += wei;
-    await this.vm.stateManager.putAccount(a, account);
+  /** One thing at a time: a read at an older block winds the state back, and nothing else may run meanwhile. */
+  private line: Promise<unknown> = Promise.resolve();
+  private inLine<T>(job: () => Promise<T>): Promise<T> {
+    const next = this.line.then(job, job);
+    this.line = next.catch(() => undefined);
+    return next;
+  }
+
+  fund(address: string, wei: bigint): Promise<void> {
+    return this.inLine(async () => {
+      const a = createAddressFromString(address);
+      const account = (await this.vm.stateManager.getAccount(a)) ?? createAccount({});
+      account.balance += wei;
+      await this.vm.stateManager.putAccount(a, account);
+    });
   }
 
   async balance(address: string): Promise<bigint> {
@@ -58,7 +68,11 @@ export class EvmChain {
   }
 
   /** Runs a signed transaction in its own block. Throws when the chain would not even accept it. */
-  async send(rawHex: string): Promise<Receipt> {
+  send(rawHex: string): Promise<Receipt> {
+    return this.inLine(() => this.include(rawHex));
+  }
+
+  private async include(rawHex: string): Promise<Receipt> {
     const tx = createTxFromRLP(hexToBytes(rawHex as `0x${string}`), { common: this.vm.common });
     const r = await runTx(this.vm, { tx, block: this.block() });
     this.blockNumber += 1;
@@ -120,7 +134,7 @@ export class EvmChain {
         }
         case 'eth_sendRawTransaction': {
           const raw = params[0] as string;
-          const r = await this.send(raw);
+          const r = await this.include(raw);
           const hash = '0x' + Buffer.from(createTxFromRLP(hexToBytes(raw as `0x${string}`), { common: this.vm.common }).hash()).toString('hex');
           this.receipts.set(hash, r);
           return hash;
@@ -135,7 +149,7 @@ export class EvmChain {
     };
     let body: unknown;
     try {
-      body = { jsonrpc: '2.0', id, result: await answer() };
+      body = { jsonrpc: '2.0', id, result: await this.inLine(answer) };
     } catch (e) {
       body = { jsonrpc: '2.0', id, error: { code: -32000, message: (e as Error).message } };
     }

@@ -30,6 +30,9 @@ export interface Balance {
   pending?: bigint;
 }
 
+/** Told about each token whose balance could not be read. */
+export type Missed = (asset: string, why: string) => void;
+
 export interface Activity {
   id: string;
   /** Unix seconds. */
@@ -93,7 +96,12 @@ export class NotYet extends Error {}
 
 export interface ChainAdapter {
   net: NetId;
-  getBalance(address: string, assets: AssetDef[]): Promise<Balance[]>;
+  /**
+   * The coin and the tokens asked about. When the coin was read but a token was
+   * not, `missed` is told which one and why, and the rest is returned. Without
+   * `missed`, one failure fails the read: a gap is never passed off as a zero.
+   */
+  getBalance(address: string, assets: AssetDef[], missed?: Missed): Promise<Balance[]>;
   /** Recent activity. Empty where the network has no public index for it. */
   getHistory(address: string): Promise<Activity[]>;
   /** NFTs, inscriptions and the like. `tracked` is checked on chain where nothing can list them. */
@@ -103,8 +111,14 @@ export interface ChainAdapter {
   buildUnsignedTx(from: string, intent: Intent): Promise<UnsignedTx>;
   /** Relays signed bytes. Returns the transaction id. */
   broadcastSignedTx(raw: string): Promise<string>;
-  /** What the chain shows about one of a swap's two locks. */
-  readLock(terms: SwapTerms, side: Side): Promise<LockView & { coin?: HtlcCoin }>;
+  /**
+   * What the chain shows about one of a swap's two locks. `known` is the coin
+   * this wallet already saw it in, on a Bitcoin-style chain: with it, the lock
+   * is read directly instead of searched for.
+   */
+  readLock(terms: SwapTerms, side: Side, known?: HtlcCoin): Promise<LockView & { coin?: HtlcCoin }>;
+  /** Why a token cannot be put into a swap lock on this network, or null when it can. Left out where every token can. */
+  whyNotLockable?(contract: string): Promise<string | null>;
   /** True once a transaction is in a block (and did not fail). Null: not yet. */
   isMined(txid: string): Promise<boolean | null>;
   explorerTx(id: string): string;

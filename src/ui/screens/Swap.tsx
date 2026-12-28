@@ -318,12 +318,11 @@ export function SwapPage({ id }: { id: string }) {
   // While the page is open: look at both chains, and collect or refund the moment the engine says so.
   useEffect(() => {
     if (!accepted || over || phase !== 'ready') return;
-    let live = true;
-    // act() looks first and does what is due. A locked wallet cannot sign: then at least look, so the page stays true.
-    const tick = () => void act(id).catch(() => (live ? look(id) : null)).catch(() => undefined);
+    // act() looks first, notes what it saw, and does what is due. What goes wrong is kept with the swap and shown below.
+    const tick = () => void act(id).catch(() => undefined);
     tick();
     const timer = setInterval(tick, demo ? 1500 : 15_000);
-    return () => { live = false; clearInterval(timer); };
+    return () => clearInterval(timer);
   }, [id, accepted, over, phase, demo]);
 
   if (!record) return <div className="stack"><PageHead title="Swap" onBack={() => go('/swap')} /><Empty title="This swap is not in this wallet" /></div>;
@@ -390,6 +389,7 @@ export function SwapPage({ id }: { id: string }) {
             </div>
             <p>{last?.text ?? 'Looking at both chains…'}</p>
             {last?.do === 'lock' && <button className="btn primary block" disabled={busy} onClick={() => void review()}>{busy ? <Spinner /> : null} Review your lock</button>}
+            {record.trouble && !over && <Banner kind="warn">{last?.do === 'refund' ? 'Taking it back' : 'Collecting'} has not worked yet: {record.trouble} The wallet tries again by itself.</Banner>}
             {last?.until && !over && <p className="small faint">Nothing more to do before {when(last.until)}.</p>}
             {phase !== 'ready' && <Banner kind="warn">Unlock the wallet so it can collect or refund when the time comes.</Banner>}
           </section>

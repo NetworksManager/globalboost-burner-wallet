@@ -62,6 +62,8 @@ export interface HtlcSpend {
   /** What arrives at `to`. */
   value: number;
   to: string;
+  /** True when the lock could not pay the rate that was asked for, and a lower fee was used. */
+  capped: boolean;
 }
 
 const SIGHASH_ALL = 1;
@@ -137,6 +139,12 @@ interface SpendRequest {
   feeRate: number;
   /** Units at the front of the coin that must arrive untouched (the size of the inscribed coin that was locked). */
   keep?: number;
+  /**
+   * When the lock cannot pay `feeRate`, pay what it can instead of failing, as
+   * long as the network still relays it. From an inscription's lock that is the
+   * whole reserve, and from a lock of coins at most half of them.
+   */
+  capFee?: boolean;
 }
 
 function spend(p: SpendRequest, secret: Uint8Array | null): HtlcSpend {
@@ -154,7 +162,8 @@ function spend(p: SpendRequest, secret: Uint8Array | null): HtlcSpend {
   const build = (fee: number) => {
     // A refund is only valid from the refund time on: the lock time says so, and the sequence switches it on.
     const tx = new btc.Transaction({ version: 2, lockTime: secret ? 0 : htlc.locktime, allowUnknownInputs: true, allowUnknownOutputs: true, allowLegacyWitnessUtxo: true });
-    const base = { txid: coin.txid, index: coin.vout, sequence: 0xfffffffe, witnessUtxo: { script: htlcOutputScript(htlc), amount: BigInt(coin.value) } };
+    // This sequence also lets the same spend be sent again at a better fee while it waits for a block.
+    const base = { txid: coin.txid, index: coin.vout, sequence: 0xfffffffd, witnessUtxo: { script: htlcOutputScript(htlc), amount: BigInt(coin.value) } };
     tx.addInput(sw ? { ...base, witnessScript: script } : { ...base, redeemScript: script });
     tx.addOutputAddress(p.to, BigInt(coin.value - fee), net);
     const digest = sw
@@ -173,15 +182,21 @@ function spend(p: SpendRequest, secret: Uint8Array | null): HtlcSpend {
 
   // Sign once to learn the size, then again with the fee in. A signature can come out a byte or two longer the
   // second time, so those bytes are paid for up front: the rate never lands under what was asked.
-  const vsize = build(0).vsize;
-  const fee = Math.ceil((vsize + (sw ? 1 : 2)) * p.feeRate);
+  const paid = build(0).vsize + (sw ? 1 : 2);
+  const dust = dustLimit(dest.type, htlc.chain);
+  let fee = Math.ceil(paid * p.feeRate);
+  let capped = false;
+  if (p.capFee) {
+    const most = coin.value - Math.max(dust, p.keep ?? Math.ceil(coin.value / 2));
+    if (fee > most && most >= Math.ceil(paid * CHAINS[htlc.chain].minFeeRate)) [fee, capped] = [most, true];
+  }
   const value = coin.value - fee;
-  const floor = Math.max(dustLimit(dest.type, htlc.chain), p.keep ?? 0);
-  if (value < floor) {
-    throw new HtlcError(p.keep ? 'The reserve in this lock no longer covers the network fee at this rate. Try a lower fee rate.' : 'This lock is too small to cover the network fee.');
+  if (value < Math.max(dust, p.keep ?? 0)) {
+    if (p.keep) throw new HtlcError(p.capFee ? 'The reserve in this lock does not cover even the lowest fee the network relays.' : 'The reserve in this lock no longer covers the network fee at this rate. Try a lower fee rate.');
+    throw new HtlcError('This lock is too small to cover the network fee.');
   }
   const tx = build(fee);
-  return { hex: tx.hex, txid: tx.id, fee, vsize: tx.vsize, value, to: p.to };
+  return { hex: tx.hex, txid: tx.id, fee, vsize: tx.vsize, value, to: p.to, capped };
 }
 
 /** Collects a lock with the secret. Broadcasting this shows the secret to everyone, which is the point. */
@@ -216,12 +231,23 @@ export function secretFromSpend(rawTxHex: string, h: UtxoHtlc): Uint8Array | nul
   return null;
 }
 
-/** What a reserve should be so a redeem or refund can pay its fee from it with room to spare. */
+/** A redeem or refund is about 140 virtual bytes with SegWit and about 310 bytes without. */
+const spendSize = (chain: UtxoChainId) => (segwit(chain) ? 150 : 320);
+
+/**
+ * The fee rate a reserve is at least good for, however quiet the network is on
+ * the day of the offer: a lock can sit for days while fees climb. What the fee
+ * does not use arrives with the inscription.
+ */
+const RESERVE_RATE: Record<UtxoChainId, number> = { bsty: 10, btc: 25, ltc: 10, doge: 5000 };
+
+/** What a reserve should be so a redeem or refund can pay its fee from it with room to spare: three times today's fee, and never less than the floor above. */
 export function suggestedReserve(chain: UtxoChainId, feeRate: number): number {
-  // A redeem is about 140 virtual bytes with SegWit and about 310 bytes without. Three times the fee, at least the dust limit.
-  const size = segwit(chain) ? 150 : 320;
-  return Math.max(dustLimit('wsh', chain), Math.ceil(size * feeRate * 3));
+  return Math.max(dustLimit('wsh', chain), Math.ceil(spendSize(chain) * Math.max(feeRate * 3, RESERVE_RATE[chain])));
 }
+
+/** The least a reserve can be. Below this the inscription might not get out of the lock again at all, for either side. */
+export const minReserve = (chain: UtxoChainId): number => spendSize(chain) * CHAINS[chain].minFeeRate * 5;
 
 /** A transaction as a chain reports it: the raw bytes and where it was mined (null while unconfirmed). */
 export interface SeenTx {

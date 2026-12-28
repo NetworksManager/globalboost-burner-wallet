@@ -10,7 +10,7 @@ import { parseTx, verifyScriptHashSpend, type RawTx } from './script';
 interface Coin {
   script: Uint8Array;
   value: bigint;
-  /** Height it was mined at. */
+  /** Height it was mined at. Infinity while it waits. */
   height: number;
 }
 
@@ -18,6 +18,8 @@ export class UtxoChain {
   /** Unix seconds: the clock the network compares lock times with. */
   now = 1_800_000_000;
   height = 100;
+  /** A block for every transaction, as it arrives. Set to false to leave them waiting until mine(). */
+  automine = true;
   private coins = new Map<string, Coin>();
   private txs = new Map<string, string>();
   private spentBy = new Map<string, string>();
@@ -41,7 +43,27 @@ export class UtxoChain {
   }
 
   mine(blocks = 1): void {
+    if (blocks < 1) return;
+    for (const txid of this.txs.keys()) if (!this.minedAt.has(txid)) this.settle(txid, this.height + 1);
     this.height += blocks;
+  }
+
+  private settle(txid: string, height: number): void {
+    this.minedAt.set(txid, height);
+    for (const [key, c] of this.coins) if (key.startsWith(txid + ':')) c.height = height;
+  }
+
+  /** Forgets a waiting transaction, as a node with a full waiting list does. What it spent is unspent again. */
+  drop(txid: string): void {
+    if (this.minedAt.has(txid)) throw new Error('that one is in a block');
+    const tx = parseTx(this.txs.get(txid)!);
+    this.txs.delete(txid);
+    tx.outputs.forEach((_, vout) => this.coins.delete(`${txid}:${vout}`));
+    for (const i of tx.inputs) {
+      const o = parseTx(this.txs.get(i.txid)!).outputs[i.vout];
+      this.spentBy.delete(`${i.txid}:${i.vout}`);
+      this.coins.set(`${i.txid}:${i.vout}`, { script: o.script, value: o.value, height: this.minedAt.get(i.txid) ?? Infinity });
+    }
   }
 
   broadcast(rawHex: string): string {
@@ -65,10 +87,9 @@ export class UtxoChain {
       this.coins.delete(key);
       this.spentBy.set(key, tx.txid);
     }
-    tx.outputs.forEach((o, vout) => this.coins.set(`${tx.txid}:${vout}`, { script: o.script, value: o.value, height: this.height + 1 }));
+    tx.outputs.forEach((o, vout) => this.coins.set(`${tx.txid}:${vout}`, { script: o.script, value: o.value, height: Infinity }));
     this.txs.set(tx.txid, rawHex);
-    this.height += 1;
-    this.minedAt.set(tx.txid, this.height);
+    if (this.automine) this.mine();
     return tx.txid;
   }
 
@@ -83,7 +104,16 @@ export class UtxoChain {
     return this.spentBy.get(`${txid}:${vout}`) ?? null;
   }
 
-  /** Every transaction that paid a script or spent a coin of it, oldest first: what an explorer lists for an address. */
+  /** The block a transaction is in, or null while it waits (or is not known at all). */
+  minedIn(txid: string): number | null {
+    return this.minedAt.get(txid) ?? null;
+  }
+
+  knows(txid: string): boolean {
+    return this.txs.has(txid);
+  }
+
+  /** Every transaction that paid a script or spent a coin of it, newest first: the order in which explorers list them for an address. */
   touching(script: Uint8Array): string[] {
     const want = hex.encode(script);
     const paid = new Set<string>();
@@ -95,7 +125,7 @@ export class UtxoChain {
       if (pays) tx.outputs.forEach((o, vout) => hex.encode(o.script) === want && paid.add(`${txid}:${vout}`));
       if (pays || spends) out.push(txid);
     }
-    return out;
+    return out.reverse();
   }
 
   /** The block a transaction was mined in. */
@@ -111,12 +141,12 @@ export class UtxoChain {
     return /^0+$/.test(first.txid) ? null : { txid: first.txid, vout: first.vout };
   }
 
-  unspent(): { txid: string; vout: number; scriptHex: string; value: number }[] {
-    return [...this.coins].map(([key, c]) => ({ txid: key.split(':')[0], vout: Number(key.split(':')[1]), scriptHex: hex.encode(c.script), value: Number(c.value) }));
+  unspent(): { txid: string; vout: number; scriptHex: string; value: number; height: number }[] {
+    return [...this.coins].map(([key, c]) => ({ txid: key.split(':')[0], vout: Number(key.split(':')[1]), scriptHex: hex.encode(c.script), value: Number(c.value), height: c.height }));
   }
 
   coin(txid: string, vout: number): { scriptHex: string; value: number; confirmations: number } | null {
     const c = this.coins.get(`${txid}:${vout}`);
-    return c ? { scriptHex: hex.encode(c.script), value: Number(c.value), confirmations: this.height - c.height + 1 } : null;
+    return c ? { scriptHex: hex.encode(c.script), value: Number(c.value), confirmations: Math.max(0, this.height - c.height + 1) } : null;
   }
 }

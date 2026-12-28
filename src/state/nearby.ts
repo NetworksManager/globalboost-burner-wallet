@@ -260,7 +260,7 @@ export function nameOf(key: string): string {
 function syncRelays(): void {
   const s = getState();
   const account = activeAccount(s);
-  const want = s.settings.nearby.far && !s.settings.demo && s.phase === 'ready' && account && s.online ? `${account.id}|${s.settings.nearby.relays.join()}` : '';
+  const want = s.settings.nearby.far && !s.settings.demo && !s.settings.localOnly && s.phase === 'ready' && account && s.online ? `${account.id}|${s.settings.nearby.relays.join()}` : '';
   if (want === relayKey) return;
   relayKey = want;
   relays?.close();

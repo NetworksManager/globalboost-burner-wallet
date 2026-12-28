@@ -41,7 +41,7 @@ interface ApiTxSummary {
   inscriptionsCreated: { id: string; number: number; kind: string }[];
   delta: number;
 }
-interface ApiCard {
+export interface ApiCard {
   id: string;
   number: number;
   contentType: string | null;
@@ -57,7 +57,7 @@ interface ApiCard {
 
 const num = (v: unknown): number => (typeof v === 'number' ? v : Number(v) || 0);
 
-function card(c: ApiCard, fallbackAddress: string | null): InscriptionCard {
+export function card(c: ApiCard, fallbackAddress: string | null): InscriptionCard {
   const loc = c.location?.split(':');
   return {
     chain: 'bsty',

@@ -14,6 +14,7 @@ import { CHAIN_IDS, CHAINS, type ChainId } from '../../core/networks';
 import { carriesOrMay, type TxPlan } from '../../core/tx';
 import { burnBurner, createBurner, feeRateFor, planSweep, refresh, sendPlan, updateSettings } from '../../state/actions';
 import { useStore } from '../../state/store';
+import { openOffers } from '../../state/market';
 import { BurnFx } from '../components/BurnFx';
 import { AddressInput } from '../components/inputs';
 import { TxPreview } from '../components/TxPreview';
@@ -93,6 +94,8 @@ export function Burn() {
   const btc = useTotals('btc');
   const count = useStore((s) => s.accounts.length);
   const promised = useStore((s) => s.held.filter((h) => h.accountId === s.activeId).length);
+  useStore((s) => s.listings);
+  const offers = openOffers().filter((l) => l.payoutMine);
   const [typed, setTyped] = useState('');
   const [burning, setBurning] = useState<string | null>(null);
   const [, bump] = useState(0);
@@ -158,6 +161,11 @@ export function Burn() {
         {promised > 0 && (
           <Banner kind="bad">
             {promised} payment{promised === 1 ? ' is' : 's are'} still waiting for a connection. Anything on its way to this burner would arrive at a key that no longer exists. Go online and let {promised === 1 ? 'it' : 'them'} settle first.
+          </Banner>
+        )}
+        {offers.length > 0 && (
+          <Banner kind="bad">
+            {offers.length === 1 ? <><b>{offers[0].title} is still on offer</b> for {formatCoin(offers[0].price)} BSTY, paid to this burner.</> : <><b>{offers.length} offers are still open</b>, paid to this burner.</>} If somebody buys after you burn it, the money arrives at a key that no longer exists. Sweeping with inscriptions cancels {offers.length === 1 ? 'it' : 'them'}, or <button className="linkbtn" onClick={() => go('/market')}>see your offers</button>.
           </Banner>
         )}
         {swapping > 0 && (

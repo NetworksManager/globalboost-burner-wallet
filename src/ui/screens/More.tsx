@@ -1,5 +1,5 @@
 /** More: everything that is not an everyday action. */
-import { ArrowLeftRight, ChevronRight, Command, Droplets, Flame, Gift, Globe, KeyRound, Layers, ListOrdered, Settings as Cog, Timer } from 'lucide-react';
+import { ArrowLeftRight, ChevronRight, Command, Droplets, Flame, Gift, Globe, KeyRound, Layers, ListOrdered, Settings as Cog, Store, Timer } from 'lucide-react';
 import { sessionActive } from '../../core/sessions';
 import { useStore } from '../../state/store';
 import { go } from '../router';
@@ -12,6 +12,7 @@ export function More({ onPalette }: { onPalette: () => void }) {
   const items: [string, string, typeof Flame, string, string?][] = [
     ['/assets', 'All networks', Globe, 'Litecoin, Dogecoin, Ethereum, Solana and the rest: one burner, an address on each'],
     ['/swap', 'Swap', ArrowLeftRight, 'Trade across chains with one other person and nobody in the middle'],
+    ['/market', 'Market', Store, 'Buy and sell GlobalBoost Ordinals, wallet to wallet'],
     ['/activity', 'Activity', ListOrdered, 'Everything this burner did on GlobalBoost and Bitcoin'],
     ['/pools', 'Pools', Droplets, 'Fund one goal together, all or nothing'],
     ['/sessions', 'Session keys', Timer, 'Let a game or tip mode pay inside limits you set', live ? `${live} on` : undefined],

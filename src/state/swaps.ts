@@ -488,7 +488,7 @@ async function settle(record: SwapRecord, step: Extract<Step, { do: 'redeem' | '
  */
 export async function tendSwaps(): Promise<void> {
   const { phase, settings, accounts } = getState();
-  if (phase !== 'ready' || settings.demo) return;
+  if (phase !== 'ready' || settings.demo || settings.localOnly) return;
   for (const r of getMulti().swaps) {
     if (!r.terms || r.demo || r.last?.do === 'stop' || !lastSent(r, 'lock') || !accounts.some((a) => a.id === r.accountId)) continue;
     await act(r.id).catch(() => false); // kept with the swap as `trouble`

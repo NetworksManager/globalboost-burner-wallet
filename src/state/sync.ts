@@ -4,8 +4,9 @@
  * Ordpool GlobalBoost's WebSocket for new blocks, and locks a PIN-protected
  * wallet after a period without input.
  */
+import { gatedSocket } from '../chain/gate';
 import { lock, refresh } from './actions';
-import { getState, setState } from './store';
+import { getState, setState, subscribe } from './store';
 
 const POLL_MS = 30_000;
 let started = false;
@@ -20,13 +21,13 @@ function visible(): boolean {
 
 function connectBlocks(): void {
   const s = getState();
-  if (s.settings.demo || !visible() || s.phase !== 'ready') return;
+  if (s.settings.demo || s.settings.localOnly || !visible() || s.phase !== 'ready') return;
   const url = s.settings.endpoints.ordpool.replace(/^http/, 'ws').replace(/\/+$/, '') + '/api/v1/ws';
   if (socket && socketUrl === url && socket.readyState <= 1) return;
   try {
     socket?.close();
     socketUrl = url;
-    const ws = new WebSocket(url);
+    const ws = gatedSocket(url);
     socket = ws;
     let first = true;
     ws.onopen = () => {
@@ -79,6 +80,15 @@ export function startSync(): void {
     const s = getState();
     if (s.phase === 'ready' && s.hasPin && s.settings.autoLockMin > 0 && Date.now() - lastInput > s.settings.autoLockMin * 60_000) lock();
   }, 10_000);
+  // Local mode hangs up on the block feed at once, and picks it up again after.
+  let local = getState().settings.localOnly;
+  subscribe(() => {
+    const now = getState().settings.localOnly;
+    if (now === local) return;
+    local = now;
+    if (local) socket?.close();
+    else connectBlocks();
+  });
   tick();
   connectBlocks();
 }

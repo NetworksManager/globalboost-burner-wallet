@@ -3,14 +3,15 @@
  * does: every coin going in, every output coming out, the fee, and where any
  * inscription lands. Holding the button broadcasts that same transaction.
  */
-import { useState } from 'react';
-import { ArrowDown, Check, ExternalLink, Lock, MessageSquareLock, TriangleAlert } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
+import { ArrowDown, Check, ExternalLink, Globe, Lock, MessageSquareLock, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { providerFor } from '../../chain';
 import { feeRateLabel, formatCoin, inUnits, shortAddr, shortId } from '../../core/format';
 import { ADDR_TYPE_LABEL, CHAINS } from '../../core/networks';
 import type { TxPlan } from '../../core/tx';
 import { useStore } from '../../state/store';
 import { haptic } from '../haptics';
+import { useOnlineNote } from './Privacy';
 import { copyText, HoldButton, Sheet, Spinner } from './ui';
 
 interface Props {
@@ -19,6 +20,10 @@ interface Props {
   /** Spendable balance before this transaction, to show what is left. */
   spendableBefore?: number;
   noteText?: string;
+  /** This can wait on the device, signed, until there is a connection. */
+  holdable?: boolean;
+  /** What it is about, above the coins: the picture of what is being bought, for example. */
+  children?: ReactNode;
   onSend: () => Promise<string>;
   onClose: (sentTxid?: string) => void;
 }
@@ -29,7 +34,7 @@ export function PlanFlow({ plan }: { plan: TxPlan }) {
     <div className="flow" aria-label="What this transaction does">
       {plan.inputs.map((i) => (
         <div className="io" key={`${i.txid}:${i.vout}`}>
-          <span className="chip">{i.inscriptions.length ? 'Inscription coin' : `${ADDR_TYPE_LABEL[i.type]} coin`}</span>
+          <span className={`chip ${i.foreign ? 'bsty' : ''}`}>{i.note ?? (i.inscriptions.length ? 'Inscription coin' : `${ADDR_TYPE_LABEL[i.type]} coin`)}</span>
           <span className="mono faint clip">{shortId(i.txid)}:{i.vout}</span>
           <span className="v">{formatCoin(i.value)}</span>
         </div>
@@ -44,7 +49,7 @@ export function PlanFlow({ plan }: { plan: TxPlan }) {
             </>
           ) : (
             <>
-              <span className={`chip ${o.mine ? 'cool' : plan.chain}`}>{o.role === 'change' ? 'Change, back to you' : o.inscriptions.length ? 'Inscription to' : o.mine ? 'To yourself' : 'To'}</span>
+              <span className={`chip ${o.mine ? 'cool' : plan.chain}`}>{o.note ?? (o.role === 'change' ? 'Change, back to you' : o.inscriptions.length ? 'Inscription to' : o.mine ? 'To yourself' : 'To')}</span>
               <span className="mono clip">{shortAddr(o.address ?? '')}</span>
               <span className="v">{formatCoin(o.value)}</span>
             </>
@@ -55,7 +60,7 @@ export function PlanFlow({ plan }: { plan: TxPlan }) {
   );
 }
 
-export function TxPreview({ plan, title = 'Review', spendableBefore, noteText, onSend, onClose }: Props) {
+export function TxPreview({ plan, title = 'Review', spendableBefore, noteText, holdable = false, children, onSend, onClose }: Props) {
   const [stage, setStage] = useState<'review' | 'sending' | 'sent' | 'error'>('review');
   const [error, setError] = useState('');
   const [txid, setTxid] = useState('');
@@ -63,9 +68,11 @@ export function TxPreview({ plan, title = 'Review', spendableBefore, noteText, o
   // Signed, but there was no connection: it waits in this browser and goes out by itself.
   const held = useStore((s) => s.held.some((h) => h.txid === plan.txid));
   const c = CHAINS[plan.chain];
+  const goes = useOnlineNote(holdable);
   const others = plan.outputs.filter((o) => !o.mine && o.address);
   const movingOrdinals = others.flatMap((o) => o.inscriptions);
-  const headline = plan.kind === 'inscription' ? (movingOrdinals.length > 1 ? `${movingOrdinals.length} inscriptions` : 'Inscription') : `${formatCoin(plan.sent)} ${c.ticker}`;
+  const buying = plan.kind === 'purchase';
+  const headline = plan.kind === 'split' ? 'Small coins' : plan.kind === 'inscription' ? (movingOrdinals.length > 1 ? `${movingOrdinals.length} inscriptions` : 'Inscription') : `${formatCoin(buying ? plan.outputs[2].value : plan.sent)} ${c.ticker}`;
   const left = spendableBefore !== undefined ? Math.max(0, spendableBefore - plan.inputs.filter((i) => i.inscriptions.length === 0).reduce((n, i) => n + i.value, 0) + plan.outputs.filter((o) => o.mine && o.inscriptions.length === 0).reduce((n, o) => n + o.value, 0)) : undefined;
 
   const send = async () => {
@@ -84,7 +91,7 @@ export function TxPreview({ plan, title = 'Review', spendableBefore, noteText, o
 
   if (stage === 'sent') {
     return (
-      <Sheet title={held ? 'Signed and waiting' : 'Sent'} onClose={() => onClose(txid)}>
+      <Sheet title={held ? 'Signed and waiting' : buying ? 'Bought' : plan.kind === 'split' ? 'On their way' : 'Sent'} onClose={() => onClose(txid)}>
         <div className="stack center" style={{ alignItems: 'center', padding: '8px 0 4px' }}>
           <div className="tick-in" style={{ width: 72, height: 72, borderRadius: '50%', background: 'var(--ok-soft)', color: 'var(--ok)', display: 'grid', placeItems: 'center' }}>
             <Check size={38} strokeWidth={2.6} />
@@ -93,14 +100,20 @@ export function TxPreview({ plan, title = 'Review', spendableBefore, noteText, o
             <div className="num" style={{ fontSize: 'var(--t-2xl)' }}>{headline}</div>
             <p className="muted" style={{ marginTop: 6 }}>
               {held
-                ? 'There is no connection right now. The payment is signed and kept here, and goes out as soon as this device is back online.'
+                ? goes.local
+                  ? 'The payment is signed and kept here. It goes out when you leave local mode.'
+                  : 'There is no connection right now. The payment is signed and kept here, and goes out as soon as this device is back online.'
+                : buying
+                  ? 'The inscription is on its way to you. It is yours once the next block is in.'
+                : plan.kind === 'split'
+                  ? 'Your small coins are ready after the next block.'
                 : `On its way${others[0]?.address ? ` to ${shortAddr(others[0].address)}` : ''}. It confirms with the next block.`}
             </p>
           </div>
           <button className="btn sm ghost" onClick={() => void copyText(txid, 'Transaction id copied')}>
             <span className="mono">{shortId(txid)}</span>
           </button>
-          {!demo && !held && (
+          {!demo && !held && !goes.local && (
             <a className="btn sm quiet" href={providerFor(plan.chain).explorerTx(txid)} target="_blank" rel="noreferrer noopener">
               <ExternalLink size={15} /> View in explorer
             </a>
@@ -114,13 +127,14 @@ export function TxPreview({ plan, title = 'Review', spendableBefore, noteText, o
   return (
     <Sheet title={title} onClose={() => stage !== 'sending' && onClose()}>
       <div className="summary">
-        <div className="small muted">{plan.kind === 'sweep' ? 'Sweeping out' : 'You send'}</div>
+        <div className="small muted">{plan.kind === 'sweep' ? 'Sweeping out' : buying ? 'You pay' : plan.kind === 'split' ? 'You make yourself' : 'You send'}</div>
         <div className="num" style={{ marginTop: 6 }}>{headline}</div>
         <div className="small muted" style={{ marginTop: 8 }}>
           plus {inUnits(plan.fee, plan.chain)} network fee
         </div>
       </div>
 
+      {children}
       <PlanFlow plan={plan} />
 
       <dl className="kv" style={{ margin: 'var(--s-4) 2px' }}>
@@ -170,11 +184,14 @@ export function TxPreview({ plan, title = 'Review', spendableBefore, noteText, o
 
       {/* Pinned to the bottom of the sheet so the confirm step is always in reach, however long the list above. */}
       <div className="sheet-foot">
-        {stage === 'sending' ? (
+        <p className="goes small" data-local={goes.local || undefined}>{goes.local ? <ShieldCheck size={15} /> : <Globe size={15} />} {goes.text}</p>
+        {goes.blocked ? (
+          <button className="btn block" onClick={() => onClose()}>Close. Nothing was sent</button>
+        ) : stage === 'sending' ? (
           <button className="btn primary block" disabled><Spinner /> Sending</button>
         ) : (
           <HoldButton onConfirm={() => void send()}>
-            <Lock size={17} /> Hold to {demo ? 'send (demo)' : 'send'}
+            <Lock size={17} /> Hold to {buying ? 'buy' : plan.kind === 'split' ? 'make them' : 'send'}{demo ? ' (demo)' : ''}
           </HoldButton>
         )}
       </div>

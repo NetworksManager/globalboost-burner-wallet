@@ -5,6 +5,9 @@
  * when to rotate to a fresh burner.
  *
  * score = recency (0-45) + activity (0-35) + exposure (0-20)
+ *
+ * An open offer on the market is a sign with this burner's address on it, in
+ * public, for as long as it hangs there. Such a burner is never cold.
  */
 export type HeatLevel = 'cold' | 'warm' | 'hot' | 'blazing';
 
@@ -21,10 +24,15 @@ export interface HeatInput {
   eventTimes: number[];
   /** Balance divided by the "safe to leave" amount, highest of the chains. */
   exposure: number;
+  /** Offers on the market that name this burner's address. */
+  offers?: number;
   now?: number;
 }
 
-export function computeHeat({ eventTimes, exposure, now = Date.now() }: HeatInput): Heat {
+/** Least heat of a burner with an open offer: the bottom of "warm". */
+const ON_SHOW = 22;
+
+export function computeHeat({ eventTimes, exposure, offers = 0, now = Date.now() }: HeatInput): Heat {
   const t = now / 1000;
   const ages = eventTimes.map((e) => Math.max(0, t - e));
   const last = ages.length ? Math.min(...ages) : Infinity;
@@ -36,13 +44,14 @@ export function computeHeat({ eventTimes, exposure, now = Date.now() }: HeatInpu
   const activity = 35 * (1 - Math.exp(-(day + week / 4) / 6));
   // Exposure: holding more than the safe amount.
   const exp = 20 * Math.min(1, Math.max(0, exposure - 0.5) / 1.5);
-  const score = Math.round(Math.min(100, recency + activity + exp));
+  const score = Math.max(offers > 0 ? ON_SHOW : 0, Math.round(Math.min(100, recency + activity + exp)));
   const level: HeatLevel = score >= 75 ? 'blazing' : score >= 50 ? 'hot' : score >= 22 ? 'warm' : 'cold';
   const copy: Record<HeatLevel, [string, string]> = {
     cold: ['Cold', 'Quiet. Little recent activity links back to this burner.'],
     warm: ['Warm', 'In use. Fine for everyday tipping and trading.'],
-    hot: ['Hot', 'Busy. Think about moving what you do not need to a cold wallet.'],
+    hot: ['Hot', 'Getting hot. Sweep recommended: move what you do not need to your own wallet.'],
     blazing: ['Blazing', 'Heavily used. Sweep it and start a fresh burner soon.'],
   };
-  return { score, level, label: copy[level][0], advice: copy[level][1] };
+  const advice = offers > 0 && level === 'warm' ? "Its address is on the market, next to your offer. Anybody can look up what else it does." : copy[level][1];
+  return { score, level, label: copy[level][0], advice };
 }

@@ -4,6 +4,7 @@
  * the wallet can really do it; everywhere else the key can be shown in the
  * form that network's own wallets import.
  */
+import { gatedUrl } from '../../chain/gate';
 import { useEffect, useState } from 'react';
 import { ArrowLeftRight, ChevronRight, ExternalLink, KeyRound, Plus, RefreshCw, Send as SendIcon, ShieldCheck } from 'lucide-react';
 import type { Collectible } from '../../chain/adapter';
@@ -342,7 +343,7 @@ function Nfts({ net, accountId }: { net: Extract<NetId, 'eth' | 'bsc' | 'avax' |
         <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: 10 }}>
           {items.map((c) => (
             <button key={c.id} className="media-tile" onClick={() => setPicked(c)} style={{ textAlign: 'left' }}>
-              {c.image ? <img src={c.image} alt="" loading="lazy" referrerPolicy="no-referrer" style={{ width: '100%', aspectRatio: '1', objectFit: 'cover', borderRadius: 10 }} /> : <div className="badge" style={{ width: '100%', aspectRatio: '1' }}>#{String(c.tokenId)}</div>}
+              {c.image && gatedUrl(c.image) ? <img src={c.image} alt="" loading="lazy" referrerPolicy="no-referrer" style={{ width: '100%', aspectRatio: '1', objectFit: 'cover', borderRadius: 10 }} /> : <div className="badge" style={{ width: '100%', aspectRatio: '1' }}>#{String(c.tokenId)}</div>}
               <span className="small clip" style={{ display: 'block', marginTop: 4 }}>{c.title ?? `#${c.tokenId}`}</span>
             </button>
           ))}
@@ -360,7 +361,7 @@ function Nfts({ net, accountId }: { net: Extract<NetId, 'eth' | 'bsc' | 'avax' |
       {picked && (
         <Sheet title={picked.title ?? `Token #${picked.tokenId}`} onClose={close}>
           <div className="stack">
-            {picked.image && <img src={picked.image} alt="" referrerPolicy="no-referrer" style={{ width: '100%', borderRadius: 14 }} />}
+            {picked.image && gatedUrl(picked.image) && <img src={picked.image} alt="" referrerPolicy="no-referrer" style={{ width: '100%', borderRadius: 14 }} />}
             <dl className="kv">
               <dt>Contract</dt><dd className="mono">{shortAddr(picked.contract ?? '')}</dd>
               <dt>Token id</dt><dd>{String(picked.tokenId)}</dd>

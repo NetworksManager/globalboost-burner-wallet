@@ -2079,3 +2079,201 @@ hr.rule {
     bottom: 0;
   }
 }
+
+/* ---------------- privacy: who can see what ---------------- */
+.way[data-reach='local'] {
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+}
+.way[data-reach='local'] .ico {
+  color: var(--ok);
+  background: var(--ok-soft);
+}
+.way[data-reach='public'] .ico,
+.way .ico.ember {
+  color: var(--ember);
+  background: var(--ember-soft);
+}
+.card[data-local] {
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+  background: color-mix(in srgb, var(--ok) 6%, var(--surface));
+}
+[data-local] .switch[aria-checked='true'] {
+  background: var(--ok);
+  border-color: transparent;
+}
+.heat-note {
+  border-color: color-mix(in srgb, var(--ember) 45%, transparent);
+}
+/* The line above a button that sends something. */
+.goes {
+  margin: 0 0 var(--s-2);
+  color: var(--text-2);
+  text-align: center;
+  text-wrap: balance;
+}
+.goes svg {
+  display: inline;
+  vertical-align: -2px;
+  margin-right: 4px;
+  color: var(--warn);
+}
+.sheet-foot:has(.goes) {
+  padding-top: var(--s-5);
+  background: linear-gradient(to bottom, transparent, var(--bg-2) 18px);
+}
+.goes[data-local] svg {
+  color: var(--ok);
+}
+.plain {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+.plain li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.plain svg {
+  flex: none;
+  margin-top: 3px;
+}
+
+/* Light, use, sweep, burn. And the steps of a sale. */
+.life,
+.steps {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.steps {
+  margin-bottom: var(--s-4);
+}
+.life li,
+.steps li {
+  flex: 1;
+  padding-top: 8px;
+  border-top: 3px solid var(--line-strong);
+  font-size: var(--t-xs);
+  font-weight: 700;
+  color: var(--text-3);
+}
+.life li[data-done],
+.steps li[data-done] {
+  border-color: var(--arc);
+}
+.life li[aria-current],
+.steps li[aria-current] {
+  border-color: var(--ember);
+  color: var(--text);
+}
+
+/* ---------------- market ---------------- */
+.thumb .tag {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  padding: 3px 8px;
+  border-radius: var(--r-pill);
+  font-size: 0.68rem;
+  font-weight: 750;
+  color: #04140c;
+  background: #4be3a0;
+}
+.thumb .meta .row {
+  gap: 6px;
+}
+.thumb .cost {
+  color: var(--text);
+  white-space: nowrap;
+}
+.insline {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-width: 0;
+}
+.insline .pic {
+  flex: none;
+  width: 56px;
+  height: 56px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+}
+.insline .pic .media-tile {
+  padding: 4px;
+  font-size: 0.5rem;
+}
+.showpiece {
+  width: min(100%, 240px);
+  aspect-ratio: 1;
+  margin: 0 auto;
+  border-radius: var(--r-lg);
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+}
+.paid-to {
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.checks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 10px;
+}
+.checks li {
+  display: flex;
+  gap: 10px;
+}
+.checks svg {
+  flex: none;
+  margin-top: 3px;
+}
+.select {
+  width: 100%;
+  min-height: var(--tap);
+  padding: 0 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+.select.sm {
+  width: auto;
+  min-height: 36px;
+  font-size: var(--t-sm);
+}
+/* Two small coins and a big one: what a purchase is made of. */
+.pieces {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 6px 0;
+}
+.pieces i {
+  border-radius: 50%;
+  background: linear-gradient(140deg, var(--steel-hi), var(--steel-mid) 45%, var(--steel-lo));
+}
+.pieces .s {
+  width: 26px;
+  height: 26px;
+}
+.pieces .b {
+  width: 52px;
+  height: 52px;
+  margin-left: 14px;
+}

@@ -1,7 +1,8 @@
 /** Command palette: every action and every burner, a few keystrokes away. */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Eye, Flame, Gem, Gift, HandCoins, KeyRound, Layers, ListOrdered, Lock, Moon, Droplets, Plus, Radio, RefreshCw, Settings, Timer, UsersRound, type LucideIcon } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Eye, Flame, Gem, Gift, HandCoins, KeyRound, Layers, ListOrdered, Lock, Moon, Droplets, Plus, Radio, RefreshCw, Settings, ShieldCheck, Store, Timer, UsersRound, type LucideIcon } from 'lucide-react';
 import { createBurner, lock, refresh, switchBurner, updateSettings } from '../../state/actions';
+import { setLocalMode } from '../../state/energy';
 import { getState, useStore } from '../../state/store';
 import { go } from '../router';
 
@@ -21,6 +22,7 @@ export const SHORTCUTS: [string, string][] = [
   ['T', 'Tip'],
   ['F', 'Add funds'],
   ['O', 'Ordinals'],
+  ['M', 'Market'],
   ['A', 'Activity'],
   ['N', 'People'],
   ['W', 'Nearby'],
@@ -46,6 +48,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
       { id: 'tip', label: 'Tip BSTY', icon: HandCoins, keys: 'T', run: nav('/tip') },
       { id: 'fund', label: 'Add funds', hint: 'From your main wallet', icon: Plus, keys: 'F', run: nav('/fund') },
       { id: 'gb', label: 'GlobalBoost Ordinals', icon: Gem, keys: 'O', run: nav('/ordinals') },
+      { id: 'market', label: 'Market', hint: 'Buy and sell GlobalBoost Ordinals', icon: Store, keys: 'M', run: nav('/market') },
       { id: 'btcord', label: 'Bitcoin Ordinals', icon: Gem, run: nav('/ordinals?c=btc') },
       { id: 'activity', label: 'Activity', icon: ListOrdered, keys: 'A', run: nav('/activity') },
       { id: 'nearby', label: 'Nearby', hint: 'Who is around', icon: Radio, keys: 'W', run: nav('/nearby') },
@@ -57,6 +60,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
       { id: 'burners', label: 'Burners', icon: Layers, keys: 'B', run: nav('/burners') },
       { id: 'backup', label: 'Keys and backup', hint: 'Export private key or WIF', icon: KeyRound, run: nav('/backup') },
       { id: 'burn', label: 'Sweep and burn', icon: Flame, run: nav('/burn') },
+      ...(getState().settings.localOnly ? [] : [{ id: 'local', label: 'Local mode', hint: 'Cut every connection to servers', icon: ShieldCheck, run: () => setLocalMode(true) }]),
       { id: 'privacy', label: 'Toggle privacy mode', icon: Eye, keys: 'P', run: () => updateSettings({ privacy: !getState().settings.privacy }) },
       { id: 'theme', label: 'Switch dark or light theme', icon: Moon, run: () => updateSettings({ theme: document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark' }) },
       { id: 'refresh', label: 'Refresh balances', icon: RefreshCw, run: () => void refresh(undefined, undefined, { force: true }) },

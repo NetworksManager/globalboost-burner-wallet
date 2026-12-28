@@ -1,4 +1,5 @@
-/** fetch with a timeout and readable errors. No cookies, no referrer. */
+/** fetch with a timeout and readable errors. No cookies, no referrer, and nothing at all in local mode. */
+import { gatedFetch, isLocal, LOCAL_MESSAGE } from './gate';
 
 export class HttpError extends Error {
   constructor(
@@ -30,7 +31,7 @@ const rest = (n: number) => new Promise((r) => setTimeout(r, 400 * 3 ** n + Math
 
 async function request(url: string, opts: Opts = {}): Promise<Response> {
   for (let n = 0; ; n++) {
-    const last = n >= (opts.retry ?? 0);
+    const last = isLocal() || n >= (opts.retry ?? 0);
     try {
       const res = await once(url, opts);
       if (last || !BUSY.has(res.status)) return res;
@@ -43,10 +44,12 @@ async function request(url: string, opts: Opts = {}): Promise<Response> {
 }
 
 async function once(url: string, opts: Opts): Promise<Response> {
+  // Status 0, like any other time nothing answers: what can wait for a connection waits.
+  if (isLocal()) throw new HttpError(LOCAL_MESSAGE, 0);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), opts.timeout ?? 15_000);
   try {
-    return await (opts.fetchImpl ?? fetch)(url, {
+    return await (opts.fetchImpl ?? gatedFetch)(url, {
       method: opts.method ?? 'GET',
       headers: opts.headers,
       body: opts.body,

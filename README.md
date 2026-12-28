@@ -24,7 +24,10 @@ passes from phone to phone over Bluetooth and settles when anybody in the chain 
 It holds **GlobalBoost (BSTY)**, **Bitcoin**, **GlobalBoost Ordinals** and **Bitcoin Ordinals**. The key is made in your
 browser, stays there encrypted, and can be swept and destroyed when you are done with it.
 
-The same burner now has an address on fifteen more networks, and can **swap with one other person across chains with
+It can also **buy and sell GlobalBoost Ordinals** straight from the wallet, and **local mode** cuts every connection to a
+server with one switch. See [The market](#the-market) and [Private by default](#private-by-default).
+
+The same burner has an address on fifteen more networks, and can **swap with one other person across chains with
 nobody in the middle**: coins, tokens, inscriptions and NFTs. See [Every network, one burner](#every-network-one-burner).
 
 ## With the people around you
@@ -59,6 +62,33 @@ between them, or a code. A small companion app that removes this limit is on the
 - **Burners you meet learn your address**, and with it what this burner holds, because every chain is public. Go as a fresh
   burner to an event and sweep it afterwards. The Nearby screen offers that with one tap.
 - **Your burner's name is visible to everybody in radio range.** Do not put your real name in it.
+
+## The market
+
+Open one of your GlobalBoost Ordinals, tap **Sell**, type a price, and hold. That is all. When somebody buys it, the money
+arrives by itself and the wallet tells you. Or open **Ordinals, Market** and buy one.
+
+| | |
+|---|---|
+| **Wallet to wallet** | You sign an offer: this inscription, for this price, paid here. The coin stays in your burner until somebody pays exactly that. The market takes nothing and holds nothing. |
+| **Checked before signing** | A purchase is compared line by line with what you agreed to, then built again from the checked numbers. An explorer that lies about the price, the fee or where something goes gets no signature. |
+| **Inscriptions stay whole** | They keep their exact place on the coin, and are never spent as money. |
+| **Hard to get wrong** | The wallet remembers offers you signed. It will not let an old, cheaper one undercut a new one, and warns before you burn a burner that is waiting to be paid. |
+
+It runs on [Ordpool GlobalBoost](https://ordpool.globalboost.ai) and follows its protocol exactly. How it works, what you
+trust and what was tested: **[docs/MARKET.md](docs/MARKET.md)**. No sale has been made on a live network yet.
+
+## Private by default
+
+| | |
+|---|---|
+| **Local mode** | One switch, and nothing in the wallet talks to a server until you switch it off. Giving, asking and writing nearby go on. It holds for every screen, also after a restart. |
+| **Who can see what** | One line on the home screen says how things stand. Tap it to see who can see something right now. |
+| **In hand, going online, settled** | Every payment says how far it has got, and every button says whether it goes online before you hold it. |
+| **Appear as someone new** | A fresh name, address and radio identity in one tap. |
+
+The ideas come from Mullvad VPN. What was taken, what is still open to others, and what comes next:
+**[docs/PRIVACY.md](docs/PRIVACY.md)**.
 
 ## Every network, one burner
 
@@ -199,6 +229,7 @@ mesh, the protocol, pools and the threat model are explained in **[ARCHITECTURE.
 │     │              energy.ts   gives, asks, tabs, held payments, pools│
 │     │              sync.ts     polling, new-block socket, auto-lock   │
 │     │              connect.ts  session requests from other pages      │
+│     │              market.ts   offers, purchases, own listings        │
 │     │                                                                 │
 │  src/energy        cards, pools, handed-over payments, sealed mail    │
 │  src/mesh          Bitchat's protocol over Bluetooth, WebRTC, app     │
@@ -208,11 +239,15 @@ mesh, the protocol, pools and the threat model are explained in **[ARCHITECTURE.
 │     │              swap/         offers, the two locks, what is next  │
 │     │              vault.ts      encrypted storage, PIN, backups      │
 │     │              tx.ts         build, sign, preview (TxPlan)        │
+│     │              market/       offers and purchases, checked        │
+│     │              privacy.ts    who can see what, in words           │
 │     │              messaging.ts  encrypted notes                      │
 │     │              sessions.ts   session rules                        │
 │     │              heat.ts, uri.ts, format.ts, cbor.ts, ...           │
 │     │                                                                 │
-│  src/chain         ordpool.ts   GlobalBoost  (Ordpool GlobalBoost)    │
+│  src/chain         gate.ts      local mode: the only way out          │
+│                    ordpool.ts   GlobalBoost  (Ordpool GlobalBoost)    │
+│                    market.ts    its marketplace                       │
 │                    bitcoin.ts   Bitcoin      (Esplora + ord server)   │
 │                    demo.ts      demo data, no network                 │
 │                    adapter.ts   one interface for every network       │
@@ -252,7 +287,8 @@ from the other. Export is explicit: hold to show the WIF or hex key, or save an 
 
 By default, only requests for public chain data (your addresses are visible to the servers you ask) and signed
 transactions. While you are visible on the Nearby screen, also what the section above describes, to the people near you.
-With *Reach people who are away* switched on, sealed messages go to the Nostr relays listed in Settings.
+With *Reach people who are away* switched on, sealed messages go to the Nostr relays listed in Settings. Offers you put on
+the market are public. In local mode nothing leaves at all.
 Point the three server settings at your own Ordpool, Esplora and ord instances to keep even that to yourself.
 There is no analytics, no cookies and no third-party script.
 
@@ -260,7 +296,7 @@ There is no analytics, no cookies and no third-party script.
 
 | Chain | Default server | Used for |
 |---|---|---|
-| GlobalBoost | `https://ordpool.globalboost.ai` | balances, coins and the inscriptions they carry, history, fees, broadcast, GlobalBoost Ordinals and their metadata |
+| GlobalBoost | `https://ordpool.globalboost.ai` | balances, coins and the inscriptions they carry, history, fees, broadcast, GlobalBoost Ordinals and their metadata, the market |
 | Bitcoin | `https://mempool.space/api` (any Esplora API) | balances, coins, history, fees, broadcast |
 | Bitcoin Ordinals | `https://ordinals.com` (any ord server with its JSON API) | inscriptions, and what each coin carries |
 
@@ -341,6 +377,9 @@ npm test
 - `tests/nostr.test.ts` far delivery against the official NIP-44 vector.
 - `tests/swap*.test.ts`, `tests/evm.test.ts`, `tests/chainkeys.test.ts`, `tests/adapters.test.ts`,
   `tests/live-review.test.ts` the other networks and the swaps: [docs/UNIVERSAL.md](docs/UNIVERSAL.md#8-how-it-was-tested-and-what-was-not) says what each proves.
+- `tests/market*.test.ts` selling and buying against the explorer's own code, an explorer that lies, and connections that
+  break at the wrong moment: [docs/MARKET.md](docs/MARKET.md#7-how-it-was-tested-and-what-was-not) says what each proves.
+- `tests/local-mode.test.ts` that nothing gets out in local mode, and that no file can go around it.
 - `tests/exchange.test.ts` the whole wallet in a room of people: giving, asking, tabs, offline payments, pools, going dark.
 
 ## Status

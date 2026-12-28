@@ -155,7 +155,7 @@ const queue = new Map<string, Promise<void>>();
 /** Reads one network's balances for a burner. The promise settles after a read that started after this call. */
 export function refreshNet(accountId: string, net: NetId): Promise<void> {
   // GlobalBoost and Bitcoin are read by the main store, with everything that belongs to them. Monero cannot be read at all.
-  if (net === 'bsty' || net === 'btc' || NETS[net].level === 'address') return Promise.resolve();
+  if (net === 'bsty' || net === 'btc' || NETS[net].level === 'address' || getState().settings.localOnly) return Promise.resolve();
   const tag = `${accountId}:${net}`;
   const job = (queue.get(tag) ?? Promise.resolve()).then(() => readNet(accountId, net, tag));
   queue.set(tag, job);
@@ -243,6 +243,9 @@ export function exposureOf(s: MultiState, accountId: string | null): number {
   }
   return worst;
 }
+
+/** Swaps with something locked that still has to be collected or taken back. */
+export const openSwaps = (s: MultiState): number => s.swaps.filter((r) => !r.demo && r.last?.do !== 'stop' && r.txs.some((t) => t.what === 'lock')).length;
 
 /* ---------------- settings ---------------- */
 

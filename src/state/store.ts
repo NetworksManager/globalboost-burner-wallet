@@ -10,6 +10,7 @@
  * encrypted. Who is nearby lives in memory only and is never written down.
  */
 import { useSyncExternalStore } from 'react';
+import { setGate } from '../chain/gate';
 import type { AddressBalance, FeeRates, HistoryItem, InscriptionCard, ProviderStatus } from '../chain/types';
 import { DEFAULT_ENDPOINTS, type ChainId, type Endpoints } from '../core/networks';
 import { DEFAULT_RELAYS } from '../energy/nostr';
@@ -36,6 +37,8 @@ export interface Settings {
   privacy: boolean;
   demo: boolean;
   haptics: boolean;
+  /** Local mode: this wallet talks to people nearby and to no server at all, until it is switched off by hand. */
+  localOnly: boolean;
   endpoints: Endpoints;
   /** "Safe to leave": what the owner is comfortable keeping in a browser, per chain, in units. */
   safeLine: Record<ChainId, number>;
@@ -76,7 +79,7 @@ export interface ChainData {
   loading: boolean;
 }
 
-export type EventKind = 'pool' | 'created' | 'imported' | 'sent' | 'received' | 'ordinal-sent' | 'ordinal-received' | 'note' | 'session' | 'backup' | 'swept' | 'shared' | 'claimed' | 'security';
+export type EventKind = 'listed' | 'delisted' | 'sold' | 'bought' | 'pool' | 'created' | 'imported' | 'sent' | 'received' | 'ordinal-sent' | 'ordinal-received' | 'note' | 'session' | 'backup' | 'swept' | 'shared' | 'claimed' | 'security';
 
 export interface LocalEvent {
   id: string;
@@ -105,6 +108,42 @@ export interface Pending {
   seen?: boolean;
   /** Signed but not on the network yet: it waits in `held` for a connection. */
   held?: boolean;
+  /** Inscriptions it brings in, shown in the gallery before the index knows. */
+  arriving?: InscriptionCard[];
+}
+
+/**
+ * An offer this wallet put on the market. It is remembered until the coin
+ * moves, also after it was taken down: whoever kept a copy can still use it.
+ */
+export interface OwnListing {
+  /** The marketplace's number for it. */
+  id: number;
+  /** The Ordpool server it was put on. */
+  server: string;
+  accountId: string;
+  inscriptionId: string;
+  title: string;
+  txid: string;
+  vout: number;
+  /** Boosts that go to the buyer with the inscription. */
+  postage: number;
+  price: number;
+  payout: string;
+  /** The payment goes to this burner. */
+  payoutMine: boolean;
+  /** The manage code: lets whoever has it take the listing down, and nothing else. Empty when the market's answer got lost. */
+  token: string;
+  /** Unix seconds. */
+  createdAt: number;
+  /** 'hidden': taken down, but the signed offer still holds. 'sold' and 'moved': the coin is gone and the offer with it. */
+  state: 'active' | 'hidden' | 'sold' | 'moved';
+  /** The connection broke while it was being listed: it may be on the board, or not. The signed offer has left either way. */
+  unsure?: boolean;
+  /** A buyer's transaction is waiting for a block. */
+  buying?: boolean;
+  /** The transaction that ended it. */
+  closedTxid?: string;
 }
 
 /** A signed payment on its way to the network: ours, one handed to us, or one we carry for somebody else. */
@@ -272,6 +311,9 @@ export interface State {
   held: HeldTx[];
   pools: PoolRecord[];
   pledges: PledgeRecord[];
+  listings: OwnListing[];
+  /** The person agreed to look at the market during this visit. Asked again every time the wallet opens. */
+  marketOpen: boolean;
   nearby: NearbyState;
   /** Demo only: behave as if there were no internet. */
   pretendOffline: boolean;
@@ -288,6 +330,7 @@ export const DEFAULT_SETTINGS: Settings = {
   privacy: false,
   demo: DEMO_BUILD,
   haptics: true,
+  localOnly: false,
   endpoints: { ...DEFAULT_ENDPOINTS },
   safeLine: { bsty: 500_00000000, btc: 50_000 },
   cold: { bsty: '', btc: '' },
@@ -331,6 +374,8 @@ let state: State = {
   held: [],
   pools: [],
   pledges: [],
+  listings: [],
+  marketOpen: false,
   nearby: DARK,
   pretendOffline: false,
   toasts: [],
@@ -350,6 +395,7 @@ export function getState(): State {
 export function setState(patch: Partial<State> | ((s: State) => Partial<State>)): void {
   const p = typeof patch === 'function' ? patch(state) : patch;
   state = { ...state, ...p };
+  setGate(state.settings.localOnly);
   listeners.forEach((l) => l());
   if (!saveTimer) saveTimer = setTimeout(save, 250);
 }
@@ -380,14 +426,30 @@ export function activeAccount(s: State): Account | null {
   return s.accounts.find((a) => a.id === s.activeId) ?? null;
 }
 
+/**
+ * An offer of a burner that somebody could still take: on the board, or taken
+ * down while the coin has not moved. The demo and the real wallet never see
+ * each other's.
+ */
+export function isOpenOffer(s: State, l: OwnListing, accountId = s.activeId): boolean {
+  return l.accountId === accountId && (l.server === 'demo') === s.settings.demo && (l.state === 'active' || l.state === 'hidden');
+}
+/** The same, and still on the board. */
+export const isOnBoard = (s: State, l: OwnListing, accountId = s.activeId): boolean => l.state === 'active' && isOpenOffer(s, l, accountId);
+
 /** The person behind a wallet key, if they are within reach right now. */
 export function personByKey(s: State, key: string): Person | null {
   return Object.values(s.nearby.people).filter((p) => p.key === key).sort((a, b) => b.lastSeen - a.lastSeen)[0] ?? null;
 }
 
+/** The owner wants no connections: local mode, or the demo's made-up outage. */
+export function quiet(): boolean {
+  return state.settings.localOnly || state.pretendOffline;
+}
+
 /** Whether requests to servers can be expected to work. */
 export function reachable(): boolean {
-  return state.online && !state.pretendOffline;
+  return state.online && !quiet();
 }
 
 /* ---------------- persistence ---------------- */
@@ -404,9 +466,9 @@ function save(): void {
   saveTimer = null;
   const store = ls();
   if (!store || state.phase === 'loading') return;
-  const { accounts, activeId, settings, events, pending, sessions, notes, recents, scanned, exchanges, held, pools, pledges } = state;
+  const { accounts, activeId, settings, events, pending, sessions, notes, recents, scanned, exchanges, held, pools, pledges, listings } = state;
   try {
-    store.setItem(STATE_KEY, JSON.stringify({ accounts, activeId, settings, events: events.slice(0, 300), pending, sessions, notes: notes.slice(0, 500), recents: recents.slice(0, 30), scanned: scanned.slice(-400), exchanges: exchanges.slice(0, 400), held, pools, pledges }));
+    store.setItem(STATE_KEY, JSON.stringify({ accounts, activeId, settings, events: events.slice(0, 300), pending, sessions, notes: notes.slice(0, 500), recents: recents.slice(0, 30), scanned: scanned.slice(-400), exchanges: exchanges.slice(0, 400), held, pools, pledges, listings: listings.slice(0, 200) }));
     // The cache is only for a fast first paint; drop transient flags and keep it small.
     const cache: State['data'] = {};
     for (const a of accounts) {
@@ -449,6 +511,7 @@ export function loadPersisted(): void {
         held: p.held ?? [],
         pools: p.pools ?? [],
         pledges: p.pledges ?? [],
+        listings: p.listings ?? [],
       };
       if (DEMO_BUILD) state.settings.demo = true;
     }
@@ -457,6 +520,7 @@ export function loadPersisted(): void {
   } catch {
     /* start clean */
   }
+  setGate(state.settings.localOnly);
 }
 
 /* ---------------- small shared helpers ---------------- */

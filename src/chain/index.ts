@@ -5,9 +5,11 @@ import { getState } from '../state/store';
 import type { ChainAdapter } from './adapter';
 import { bitcoinProvider } from './bitcoin';
 import { demoProvider } from './demo';
+import { demoMarket } from './demo-market';
 import { demoAdapter } from './demo-multi';
 import { NET_ENDPOINTS, type EndpointKey } from './endpoints';
 import { evmAdapter } from './evm';
+import { ordpoolMarket, type MarketApi } from './market';
 import { ordpoolProvider } from './ordpool';
 import type { ChainProvider } from './types';
 import { blockbookProvider, esploraProvider, utxoAdapter } from './utxo';
@@ -24,6 +26,15 @@ export function providerFor(chain: ChainId): ChainProvider {
     cache.set(key, p);
   }
   return p;
+}
+
+let market: { key: string; api: MarketApi } | null = null;
+/** The marketplace for GlobalBoost Ordinals. It runs on the same Ordpool server the balances come from. */
+export function marketFor(): MarketApi {
+  const { demo, endpoints } = getState().settings;
+  const key = demo ? 'demo' : endpoints.ordpool;
+  if (market?.key !== key) market = { key, api: demo ? demoMarket() : ordpoolMarket(endpoints.ordpool) };
+  return market.api;
 }
 
 /* ---------------- every network, behind one interface ---------------- */

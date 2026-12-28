@@ -4,7 +4,7 @@
  * shown are those of exactly what will leave.
  */
 import { useEffect, useState } from 'react';
-import { WifiOff } from 'lucide-react';
+import { Globe, WifiOff } from 'lucide-react';
 import { formatCoin, inUnits, parseCoin } from '../../core/format';
 import type { TxPlan } from '../../core/tx';
 import { createSession } from '../../state/actions';
@@ -12,6 +12,7 @@ import { give, planGive, pourAllowance } from '../../state/energy';
 import { reachable, useStore } from '../../state/store';
 import { haptic } from '../haptics';
 import { useTotals } from '../hooks';
+import { useOnlineNote } from './Privacy';
 import { Coin } from './Coin';
 import { PlanFlow } from './TxPreview';
 import { Banner, Field, HoldButton, Sheet, Spinner, Switch } from './ui';
@@ -43,6 +44,7 @@ export function GiveSheet({ to, amount: initial, askId, offerFree, onClose }: Pr
   const [busy, setBusy] = useState(false);
   const [free, setFree] = useState(false);
   const online = useStore(reachable);
+  const goes = useOnlineNote(true);
   const totals = useTotals('bsty');
   const presets = useStore((s) => s.settings.tipPresets);
   const amount = parseCoin(text);
@@ -100,9 +102,9 @@ export function GiveSheet({ to, amount: initial, askId, offerFree, onClose }: Pr
           <input className="input" maxLength={200} value={words} onChange={(e) => setWords(e.target.value)} placeholder="For the coffee" />
         </Field>
         {!online && (
-          <Banner kind="warn">
+          <Banner kind={goes.local ? 'info' : 'warn'}>
             <WifiOff size={15} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 4 }} />
-            <b>No internet here.</b> They get your signed payment now. It settles as soon as either of you, or someone nearby, is back online.
+            {goes.local ? <><b>Local mode.</b> They get your signed payment now, straight from this device. It settles when they are online, or when you leave local mode.</> : <><b>No internet here.</b> They get your signed payment now. It settles as soon as either of you, or someone nearby, is back online.</>}
           </Banner>
         )}
         {error && <Banner kind="bad">{error}</Banner>}
@@ -121,6 +123,7 @@ export function GiveSheet({ to, amount: initial, askId, offerFree, onClose }: Pr
             <PlanFlow plan={plan} />
           </details>
         )}
+        {online && <p className="goes small"><Globe size={15} /> Straight to them, and online at the same moment.</p>}
         <HoldButton disabled={!plan || busy} onConfirm={() => void go()}>
           {busy || (amount && !plan && !error) ? <Spinner /> : null} Hold to give{amount ? ` ${formatCoin(amount)} BSTY` : ''}
         </HoldButton>

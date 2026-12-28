@@ -15,6 +15,7 @@ import type { LockView } from '../core/swap/engine';
 import { evmLockId, isBurnerHtlc, lockProblem, parseLock, readLockCall } from '../core/swap/htlc-evm';
 import { evmLock, POLICY, type Side, type SwapTerms } from '../core/swap/terms';
 import { link, type Activity, type Balance, type ChainAdapter, type Collectible, type FeeQuote, type Tracked, type UnsignedTx } from './adapter';
+import { gatedFetch } from './gate';
 import { askJson, HttpError, pool, trimSlash } from './http';
 
 const GWEI = 1_000_000_000n;
@@ -52,7 +53,7 @@ export function resolveUri(uri: string, gateway = 'https://ipfs.io/ipfs/'): stri
 export function evmAdapter(net: EvmNetId, rpcUrl: string, opts: RpcOptions = {}): ChainAdapter & { call(to: string, data: Uint8Array, block?: string): Promise<string>; rpc<T>(method: string, params: unknown[]): Promise<T> } {
   const url = trimSlash(rpcUrl);
   const def = NETS[net];
-  const doFetch: typeof fetch = opts.fetchImpl ?? ((u, i) => fetch(u, i));
+  const doFetch: typeof fetch = opts.fetchImpl ?? ((u, i) => gatedFetch(String(u), i));
   let id = 0;
 
   /** The first block in which this wallet saw a lock open, by lock id. */

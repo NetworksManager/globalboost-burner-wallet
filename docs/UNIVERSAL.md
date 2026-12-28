@@ -322,7 +322,7 @@ in full, inscriptions are never spent as money, and there is no server of ours.
 
 ## 8. How it was tested, and what was not
 
-`npm test` runs 267 tests. 110 belong to the wallet underneath and 157 to this layer:
+`npm test` runs 308 tests. 110 belong to the wallet underneath, 41 to the market and local mode, and 157 to this layer:
 
 | File | What it proves |
 |---|---|

@@ -15,10 +15,11 @@ import { NETS } from '../core/assets';
 import { defaultAddress, watchList, type WatchAddress } from '../core/keys';
 import { CHAINS, UNITS_PER_COIN, type UtxoChainId } from '../core/networks';
 import type { LockView } from '../core/swap/engine';
-import { carriesFirstInput, htlcAddress, utxoLockView, type HtlcCoin, type SeenTx } from '../core/swap/htlc-utxo';
-import { utxoLock, utxoLockValue, type Side, type SwapTerms } from '../core/swap/terms';
+import { carriesFirstInput, findHtlcOutput, htlcAddress, utxoLockView, type HtlcCoin, type SeenTx, type UtxoHtlc } from '../core/swap/htlc-utxo';
+import { utxoLock, utxoLockValue, type Side, type SwapItem, type SwapTerms } from '../core/swap/terms';
 import type { Utxo } from '../core/tx';
 import { link, NotYet, type Activity, type ChainAdapter, type Collectible, type FeeQuote } from './adapter';
+import { esploraLocks } from './esplora';
 import { getJson, getText, HttpError, pool, post, trimSlash } from './http';
 import type { AddressBalance, ChainProvider, FeeRates, HistoryItem, InscriptionDetail, TxDetail } from './types';
 
@@ -39,6 +40,21 @@ function hold(chain: UtxoChainId, u: Utxo, ownPending: Set<string>): Utxo {
   return u;
 }
 const STATUS = { ordinalsOk: false, note: 'No inscription index is set up for this chain, so small coins are held back.' };
+
+/**
+ * The kind of server is read from its address (see chain/index.ts), so the
+ * usual mistake with a server of your own is the wrong ending. Its answer then
+ * is a "not found" page or a web page, which says nothing about the cause.
+ */
+async function kindHint<T>(job: Promise<T>, url: string, kind: 'Esplora' | 'Blockbook'): Promise<T> {
+  try {
+    return await job;
+  } catch (e) {
+    if (!(e instanceof HttpError) || (e.status !== 404 && e.status !== 502)) throw e;
+    const other = kind === 'Esplora' ? 'If it is a Blockbook server, enter its address without /api at the end.' : 'If it is an Esplora server, its address has to end in /api.';
+    throw new HttpError(`${url.replace(/^https?:\/\//, '')} did not answer like ${kind === 'Esplora' ? 'an Esplora' : 'a Blockbook'} server. ${other}`, e.status);
+  }
+}
 
 /* ---------------- Esplora-compatible servers ---------------- */
 
@@ -63,7 +79,7 @@ export function esploraProvider<C extends UtxoChainId>(chain: C, baseUrl: string
     chain,
     async getBalances(watch) {
       return pool(watch, 3, async (w): Promise<AddressBalance> => {
-        const a = await getJson<{ chain_stats: EsploraStats; mempool_stats: EsploraStats }>(`${api}/address/${w.address}`);
+        const a = await kindHint(getJson<{ chain_stats: EsploraStats; mempool_stats: EsploraStats }>(`${api}/address/${w.address}`, { retry: 1 }), api, 'Esplora');
         return { address: w.address, type: w.type, confirmed: a.chain_stats.funded_txo_sum - a.chain_stats.spent_txo_sum, pending: a.mempool_stats.funded_txo_sum - a.mempool_stats.spent_txo_sum, txCount: a.chain_stats.tx_count + a.mempool_stats.tx_count };
       });
     },
@@ -98,11 +114,12 @@ export function esploraProvider<C extends UtxoChainId>(chain: C, baseUrl: string
         return { fast: at(1), normal: at(6), slow: at(144), min };
       }
     },
-    getRawTx: (txid) => getText(`${api}/tx/${txid}/hex`).then((t) => t.trim()),
-    getTipHeight: () => getText(`${api}/blocks/tip/height`).then((t) => Number(t.trim())),
+    getRawTx: (txid) => getText(`${api}/tx/${txid}/hex`, { retry: 1 }).then((t) => t.trim()),
+    getTipHeight: () => getText(`${api}/blocks/tip/height`, { retry: 1 }).then((t) => Number(t.trim())),
+    ...esploraLocks(api),
     async getTx(txid): Promise<TxDetail> {
-      const t = await getJson<EsploraTx>(`${api}/tx/${txid}`);
-      return { txid, confirmed: t.status.confirmed, time: t.status.block_time ?? null, inputs: t.vin.map((i) => ({ address: i.prevout?.scriptpubkey_address ?? null, scriptHex: i.prevout?.scriptpubkey ?? null, value: i.prevout?.value ?? null })), outputs: t.vout.map((o) => ({ address: o.scriptpubkey_address ?? null, scriptHex: o.scriptpubkey, value: o.value })) };
+      const t = await getJson<EsploraTx>(`${api}/tx/${txid}`, { retry: 1 });
+      return { txid, confirmed: t.status.confirmed, height: t.status.block_height ?? null, time: t.status.block_time ?? null, inputs: t.vin.map((i) => ({ address: i.prevout?.scriptpubkey_address ?? null, scriptHex: i.prevout?.scriptpubkey ?? null, value: i.prevout?.value ?? null })), outputs: t.vout.map((o) => ({ address: o.scriptpubkey_address ?? null, scriptHex: o.scriptpubkey, value: o.value })) };
     },
     broadcast: (hex) => post(`${api}/tx`, hex, 'text/plain').then((t) => t.trim()),
     ...noInscriptions(chain),
@@ -120,9 +137,14 @@ interface BbTx {
   confirmations?: number;
   blockTime?: number;
   fees?: string;
-  vin: { addresses?: string[]; value?: string; isAddress?: boolean }[];
-  vout: { addresses?: string[]; value?: string; hex?: string; n: number }[];
+  vin: { txid?: string; vout?: number; addresses?: string[]; value?: string; isAddress?: boolean }[];
+  vout: { addresses?: string[]; value?: string; hex?: string; n: number; spent?: boolean; spentTxId?: string }[];
 }
+
+/** Blockbook says "not found" with a 400. Everything that asks about a transaction expects a 404. */
+const missingTx = (e: unknown): never => {
+  throw e instanceof HttpError && e.status === 400 && /not found/i.test(e.message) ? new HttpError(e.message, 404) : e;
+};
 
 export function blockbookProvider<C extends UtxoChainId>(chain: C, baseUrl: string): ChainProvider<C> {
   const base = trimSlash(baseUrl);
@@ -133,13 +155,13 @@ export function blockbookProvider<C extends UtxoChainId>(chain: C, baseUrl: stri
     chain,
     async getBalances(watch) {
       return pool(watch, 3, async (w): Promise<AddressBalance> => {
-        const a = await getJson<{ balance: string; unconfirmedBalance: string; txs: number; unconfirmedTxs?: number }>(`${api}/address/${w.address}?details=basic`);
+        const a = await kindHint(getJson<{ balance: string; unconfirmedBalance: string; txs: number; unconfirmedTxs?: number }>(`${api}/address/${w.address}?details=basic`, { retry: 2 }), base, 'Blockbook');
         return { address: w.address, type: w.type, confirmed: n(a.balance), pending: n(a.unconfirmedBalance), txCount: a.txs + (a.unconfirmedTxs ?? 0) };
       });
     },
     async getUtxos(watch, ownPending) {
       const lists = await pool(watch, 3, async (w) => {
-        const rows = await getJson<{ txid: string; vout: number; value: string; height?: number; confirmations: number }[]>(`${api}/utxo/${w.address}`);
+        const rows = await getJson<{ txid: string; vout: number; value: string; height?: number; confirmations: number }[]>(`${api}/utxo/${w.address}`, { retry: 2 });
         return rows.map((u) => hold(chain, { txid: u.txid, vout: u.vout, value: n(u.value), address: w.address, type: w.type, confirmed: u.confirmations > 0, height: u.height ?? null, inscriptions: [] }, ownPending));
       });
       return { utxos: lists.flat(), status: STATUS };
@@ -162,28 +184,50 @@ export function blockbookProvider<C extends UtxoChainId>(chain: C, baseUrl: stri
     },
     async getFees(): Promise<FeeRates> {
       // Blockbook answers in coins per kilobyte.
+      // Dogecoin Core only estimates up to 25 blocks ahead and answers anything further with an error. An estimate is a
+      // convenience: without one, the least the network relays is still a fee that gets a payment there.
       const at = async (blocks: number) => {
-        const r = await getJson<{ result: string }>(`${api}/estimatefee/${blocks}`);
-        const perByte = Math.ceil((Number(r.result) * UNITS_PER_COIN) / 1000);
-        return Number.isFinite(perByte) && perByte > 0 ? Math.max(min, perByte) : min;
+        try {
+          const r = await getJson<{ result: string }>(`${api}/estimatefee/${blocks}`, { retry: 1 });
+          const perByte = Math.ceil((Number(r.result) * UNITS_PER_COIN) / 1000);
+          return Number.isFinite(perByte) && perByte > 0 ? Math.max(min, perByte) : min;
+        } catch {
+          return min;
+        }
       };
-      const [fast, normal, slow] = await Promise.all([at(2), at(6), at(50)]);
-      return { fast, normal, slow, min };
+      const [soon, normal, later] = await Promise.all([at(2), at(6), at(25)]);
+      return { fast: Math.max(soon, normal), normal, slow: Math.min(later, normal), min };
     },
     async getRawTx(txid) {
-      const t = await getJson<BbTx>(`${api}/tx/${txid}`);
+      const t = await getJson<BbTx>(`${api}/tx/${txid}`, { retry: 1 }).catch(missingTx);
       if (!t.hex) throw new HttpError('The server did not return the transaction.', 502);
       return t.hex;
     },
     async getTipHeight() {
-      const s = await getJson<{ blockbook?: { bestHeight?: number }; backend?: { blocks?: number } }>(`${api}`);
+      const s = await getJson<{ blockbook?: { bestHeight?: number }; backend?: { blocks?: number } }>(`${api}`, { retry: 1 });
       const h = s.blockbook?.bestHeight ?? s.backend?.blocks;
       if (!h) throw new HttpError('The server did not say how tall the chain is.', 502);
       return h;
     },
+    async getUnspent(address) {
+      const rows = await getJson<{ txid: string; vout: number; value: string; height?: number; confirmations: number }[]>(`${api}/utxo/${address}`, { retry: 2 });
+      return rows.map((u) => ({ txid: u.txid, vout: u.vout, value: n(u.value), height: u.confirmations > 0 ? (u.height ?? null) : null }));
+    },
+    async getOutspend(txid, vout) {
+      const t = await getJson<BbTx>(`${api}/tx/${txid}?spending=true`, { retry: 1 }).catch(missingTx);
+      const o = t.vout.find((x) => x.n === vout);
+      if (!o) return null;
+      if (o.spent && !o.spentTxId) throw new HttpError('The server did not say what spent the lock.', 502);
+      if (o.spentTxId) return o.spentTxId;
+      // "spent" only covers blocks. A spend that is still waiting is among the newest transactions of the address.
+      const address = o.addresses?.[0];
+      if (!address) return null;
+      const a = await getJson<{ transactions?: BbTx[] }>(`${api}/address/${address}?details=txs&pageSize=50`, { retry: 1 });
+      return a.transactions?.find((x) => !x.confirmations && x.vin.some((i) => i.txid === txid && (i.vout ?? 0) === vout))?.txid ?? null;
+    },
     async getTx(txid): Promise<TxDetail> {
-      const t = await getJson<BbTx>(`${api}/tx/${txid}`);
-      return { txid, confirmed: (t.confirmations ?? 0) > 0, time: t.blockTime ?? null, inputs: t.vin.map((i) => ({ address: i.addresses?.[0] ?? null, scriptHex: null, value: i.value ? n(i.value) : null })), outputs: t.vout.map((o) => ({ address: o.addresses?.[0] ?? null, scriptHex: o.hex ?? '', value: n(o.value) })) };
+      const t = await getJson<BbTx>(`${api}/tx/${txid}`, { retry: 1 }).catch(missingTx);
+      return { txid, confirmed: (t.confirmations ?? 0) > 0, height: (t.confirmations ?? 0) > 0 ? (t.blockHeight ?? null) : null, time: t.blockTime ?? null, inputs: t.vin.map((i) => ({ address: i.addresses?.[0] ?? null, scriptHex: null, value: i.value ? n(i.value) : null })), outputs: t.vout.map((o) => ({ address: o.addresses?.[0] ?? null, scriptHex: o.hex ?? '', value: n(o.value) })) };
     },
     async broadcast(hex) {
       const r = JSON.parse(await post(`${api}/sendtx/`, hex, 'text/plain')) as { result?: string; error?: { message?: string } | string };
@@ -211,6 +255,57 @@ export function utxoAdapter<C extends UtxoChainId>(provider: ChainProvider<C>, p
     // Only this burner's own key expands to all its address types. Anything else is read as the one address it is.
     return pub && defaultAddress(pub, chain).address === address ? watchList(pub, chain) : [{ address, type: CHAINS[chain].types[0] }];
   };
+
+  /** A lock and whatever spent it, as raw bytes. Null when the chain no longer has the transaction that made it. */
+  async function follow(coin: Pick<HtlcCoin, 'txid' | 'vout'>): Promise<SeenTx[] | null> {
+    const seen = async (txid: string): Promise<SeenTx> => {
+      const [raw, tx] = await Promise.all([provider.getRawTx(txid), provider.getTx(txid)]);
+      return { raw, height: tx.confirmed ? (tx.height ?? null) : null };
+    };
+    try {
+      const [made, by] = await Promise.all([seen(coin.txid), provider.getOutspend(coin.txid, coin.vout)]);
+      return by ? [made, await seen(by)] : [made];
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 404) return null;
+      throw e;
+    }
+  }
+
+  /**
+   * Finds a lock nobody has seen yet, by what sits at its address. Anyone can
+   * send small change to that address, before or after, as often as they like,
+   * so neither the newest transactions nor their number say anything: only an
+   * output that holds what was agreed counts, and its raw bytes are checked.
+   */
+  async function findLock(h: UtxoHtlc, item: SwapItem): Promise<{ coin: HtlcCoin | null; short: boolean }> {
+    const address = htlcAddress(h);
+    const { value } = utxoLockValue(item);
+    const oldestFirst = <T extends { height: number | null }>(xs: T[]) => [...xs].sort((a, b) => (a.height ?? Infinity) - (b.height ?? Infinity));
+    const seen = new Set<string>();
+    let second: HtlcCoin | null = null;
+    const check = async (txids: string[]): Promise<HtlcCoin | null> => {
+      for (const txid of [...new Set(txids)].filter((t) => !seen.has(t)).slice(0, 40)) {
+        seen.add(txid);
+        const raw = await provider.getRawTx(txid);
+        const coin = findHtlcOutput(raw, h);
+        if (!coin || coin.value < value) continue;
+        if (item.kind !== 'inscription' || carriesFirstInput(raw, h, item.coin)) return coin;
+        second ??= coin; // the right size, but not made from the inscribed coin: kept, so the reason can be shown
+      }
+      return null;
+    };
+    let gap: unknown = null;
+    const unspent = await provider.getUnspent(address).catch((e: unknown) => ((gap = e), []));
+    const found = await check(oldestFirst(unspent.filter((u) => u.value >= value)).map((u) => u.txid));
+    if (found) return { coin: found, short: false };
+    // Nothing unspent fits. It may have been collected or taken back before this wallet ever looked: the history still has it.
+    const history = await provider.getHistory([{ address, type: 'wpkh' }]);
+    const past = await check(oldestFirst(history.filter((x) => x.delta >= value)).map((x) => x.txid));
+    // "Not there" is only an answer when the list could be read.
+    if (!past && !second && gap) throw gap;
+    return { coin: past ?? second, short: unspent.length > 0 };
+  }
+
   return {
     net: chain,
     provider,
@@ -246,13 +341,22 @@ export function utxoAdapter<C extends UtxoChainId>(provider: ChainProvider<C>, p
 
     broadcastSignedTx: (raw) => provider.broadcast(raw),
 
-    async readLock(terms: SwapTerms, side: Side): Promise<LockView & { coin?: HtlcCoin }> {
+    async readLock(terms: SwapTerms, side: Side, known?: HtlcCoin): Promise<LockView & { coin?: HtlcCoin }> {
       const item = terms[side];
       const h = utxoLock(terms, side);
-      // Everything that ever touched the lock's address, as raw bytes, plus how tall the chain is.
-      const [history, tip] = await Promise.all([provider.getHistory([{ address: htlcAddress(h), type: 'wpkh' }]), provider.getTipHeight()]);
-      const txs: SeenTx[] = await pool(history.slice(0, 12), 3, async (x) => ({ raw: await provider.getRawTx(x.txid), height: x.confirmed ? x.height : null }));
-      const view = utxoLockView(h, utxoLockValue(item).value, txs, tip);
+      const { value } = utxoLockValue(item);
+      const tip = await provider.getTipHeight();
+      // Confirmations are counted from this number. One that is not a height must not count as enough of them.
+      if (!Number.isSafeInteger(tip) || tip <= 0) throw new HttpError('The server did not say how tall the chain is.', 502);
+      // A lock this wallet made or has seen before is read directly. Nothing sent to its address later can get in the way.
+      let txs = known ? await follow(known) : null;
+      if (!txs || !findHtlcOutput(txs[0].raw, h)) {
+        const { coin, short } = await findLock(h, item);
+        txs = coin ? await follow(coin) : null;
+        // Smaller payments to the address are not the lock, and must not be taken for one: anybody can make them.
+        if (!txs) return { state: 'none', ok: false, confirmations: 0, ...(short ? { problem: 'something was sent to the lock, but less than agreed' } : {}) };
+      }
+      const view = utxoLockView(h, value, txs, tip);
       if (view.state !== 'open' || !view.ok || item.kind !== 'inscription') return view;
       // An inscription lock is checked twice: the raw lock has the shape that keeps the inscription in place,
       // and the index says the inscription is in the lock now, inside the part that is never spent on fees.

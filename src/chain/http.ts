@@ -14,13 +14,39 @@ interface Opts {
   headers?: Record<string, string>;
   method?: 'GET' | 'POST';
   body?: string;
+  /** How many more times to ask when the server is busy. For reads only: a broadcast is never repeated. */
+  retry?: number;
+  /** A stand-in for fetch, for tests. */
+  fetchImpl?: typeof fetch;
 }
 
+/**
+ * Answers that a second try often turns into a good one. 406 is here because
+ * ordinals.com is several servers behind one name, and some of them refuse
+ * what the others answer.
+ */
+const BUSY = new Set([406, 408, 425, 429, 502, 503, 504]);
+const rest = (n: number) => new Promise((r) => setTimeout(r, 400 * 3 ** n + Math.random() * 200));
+
 async function request(url: string, opts: Opts = {}): Promise<Response> {
+  for (let n = 0; ; n++) {
+    const last = n >= (opts.retry ?? 0);
+    try {
+      const res = await once(url, opts);
+      if (last || !BUSY.has(res.status)) return res;
+    } catch (e) {
+      // A busy server that forgets its CORS headers looks like no server at all from a web page.
+      if (last) throw e;
+    }
+    await rest(n);
+  }
+}
+
+async function once(url: string, opts: Opts): Promise<Response> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), opts.timeout ?? 15_000);
   try {
-    return await fetch(url, {
+    return await (opts.fetchImpl ?? fetch)(url, {
       method: opts.method ?? 'GET',
       headers: opts.headers,
       body: opts.body,
@@ -37,26 +63,41 @@ async function request(url: string, opts: Opts = {}): Promise<Response> {
   }
 }
 
-async function fail(res: Response): Promise<never> {
-  let message = `Server error ${res.status}`;
+const words = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim().replace(/^\[Request ID: [^\]]*\]\s*/, '').slice(0, 300) : null);
+
+/** Why a server said no, in its own words: the text field of whichever JSON shape it uses, or a short plain-text body. */
+export function reasonIn(body: string): string | null {
   try {
-    const body = await res.text();
-    try {
-      const j = JSON.parse(body) as { error?: string; message?: string };
-      message = j.error ?? j.message ?? message;
-    } catch {
-      if (body && body.length < 300) message = body;
-    }
+    const j = JSON.parse(body) as { error?: unknown; Error?: unknown; message?: unknown } | null;
+    const e = j?.error as { message?: unknown; data?: unknown } | null | undefined;
+    return words(e && typeof e === 'object' ? e.message : null) ?? words(j?.message) ?? words(j?.error) ?? words(j?.Error);
   } catch {
-    /* keep the default */
+    // A web page (a block page, a gateway error) explains nothing to the person reading.
+    return body.length < 300 && !/^\s*</.test(body) ? words(body) : null;
   }
-  throw new HttpError(message, res.status);
+}
+
+async function fail(res: Response): Promise<never> {
+  const why = reasonIn(await res.text().catch(() => ''));
+  throw new HttpError(why ?? (res.status === 429 ? 'The server is busy. Try again in a moment.' : `Server error ${res.status}`), res.status);
+}
+
+async function readJson<T>(res: Response): Promise<T> {
+  if (!res.ok) await fail(res);
+  try {
+    return (await res.json()) as T;
+  } catch {
+    throw new HttpError('The server answered with something the wallet cannot read.', 502);
+  }
 }
 
 export async function getJson<T>(url: string, opts: Opts = {}): Promise<T> {
-  const res = await request(url, { ...opts, headers: { Accept: 'application/json', ...opts.headers } });
-  if (!res.ok) await fail(res);
-  return (await res.json()) as T;
+  return readJson<T>(await request(url, { ...opts, headers: { Accept: 'application/json', ...opts.headers } }));
+}
+
+/** Asks a question that is sent as a POST (JSON-RPC, GraphQL). A read like any other: it can be repeated. */
+export async function askJson<T>(url: string, body: unknown, opts: Opts = {}): Promise<T> {
+  return readJson<T>(await request(url, { ...opts, method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', ...opts.headers } }));
 }
 
 export async function getText(url: string, opts: Opts = {}): Promise<string> {

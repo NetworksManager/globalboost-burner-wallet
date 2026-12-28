@@ -172,7 +172,7 @@ describe('Bitcoin through Esplora and an ord server', () => {
       '2': undefined, // checked and clean: money
       '3': 'runes', // carries runes
       '4': 'small', // could not be checked and small enough to be postage
-      '5': undefined, // could not be checked but far too big to be postage
+      '5': 'unchecked', // could not be checked: an inscription can sit on a coin of any size
       '6': 'unconfirmed', // someone else's unconfirmed payment waits for a block
       '7': undefined, // our own unconfirmed change is spendable
     });

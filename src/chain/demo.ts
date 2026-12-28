@@ -228,6 +228,9 @@ export function demoProvider(chain: ChainId): ChainProvider {
     async getTx(txid) {
       return { txid, confirmed: true, time: now(), inputs: [], outputs: [] };
     },
+    // Demo locks live in demo-multi.ts, not on the demo chain.
+    getUnspent: async () => [],
+    getOutspend: async () => null,
 
     /** Applies a signed transaction to the demo state: debits the sender and credits any demo burner it pays. */
     async broadcast(rawHex) {

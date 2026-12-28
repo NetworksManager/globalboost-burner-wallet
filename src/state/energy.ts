@@ -9,6 +9,7 @@
  * the network for everybody.
  */
 import { providerFor } from '../chain';
+import { HttpError } from '../chain/http';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { b64url, randomBytes, text } from '../core/crypto';
 import { formatCoin, withTicker } from '../core/format';
@@ -392,7 +393,8 @@ async function coinIsThere(pool: Pool, p: Pledge): Promise<boolean> {
     });
     coin = await look();
   }
-  // Never sweep an inscription into a pool by accident.
+  // Never sweep an inscription into a pool by accident. While the index cannot say, the pledge stands and the pool waits.
+  if (coin?.confirmed && coin.hold === 'unchecked') throw new HttpError('The index has not checked a pledged coin yet.', 0);
   return !!coin && coin.inscriptions.length === 0 && coin.hold !== 'runes';
 }
 

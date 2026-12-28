@@ -9,17 +9,30 @@
  * back. So history is empty here, and NFTs are the ones you add, each checked
  * against the chain before it is shown.
  */
-import { assetsOn, NETS, type AssetDef, type EvmNetId } from '../core/assets';
+import { assetsOn, coinAmountProblem, formatUnits, NETS, type AssetDef, type EvmNetId } from '../core/assets';
 import { abiString, abiWords, erc1155, erc20, erc721, hex0x, wordToAddress, wordToBig, type EvmTx } from '../core/evm';
 import type { LockView } from '../core/swap/engine';
 import { evmLockId, isBurnerHtlc, lockProblem, parseLock, readLockCall } from '../core/swap/htlc-evm';
 import { evmLock, POLICY, type Side, type SwapTerms } from '../core/swap/terms';
 import { link, type Activity, type Balance, type ChainAdapter, type Collectible, type FeeQuote, type Tracked, type UnsignedTx } from './adapter';
-import { HttpError, pool, trimSlash } from './http';
+import { askJson, HttpError, pool, trimSlash } from './http';
 
 const GWEI = 1_000_000_000n;
 const num = (h: string | null | undefined): bigint => (h && h !== '0x' ? BigInt(h) : 0n);
 const toHex = (n: bigint | number) => '0x' + BigInt(n).toString(16);
+
+/** Networks whose public node answers a question about an old block with the state of the newest one, without saying so. */
+const NO_PAST: EvmNetId[] = ['hyper'];
+
+/**
+ * Hedera's native tokens are not contracts. The code at their address only
+ * passes a call on to the network's token service at 0x167, which has no
+ * safeTransferFrom: the call reports success and nothing moves.
+ */
+const isHederaNative = (code: string): boolean => /^0xef01000{37}167$/i.test(code) || /618dc65e/i.test(code);
+
+/** The ways nodes say that an address cannot pay. Hedera's relay sends the bare name of an EVM halt. */
+const CANNOT_PAY = /insufficient funds|out ?of ?funds|gas required exceeds allowance|insufficient[_ ]payer[_ ]balance|insufficient balance for transfer/i;
 
 interface RpcOptions {
   /** Where ipfs:// links are fetched from. */
@@ -39,25 +52,35 @@ export function resolveUri(uri: string, gateway = 'https://ipfs.io/ipfs/'): stri
 export function evmAdapter(net: EvmNetId, rpcUrl: string, opts: RpcOptions = {}): ChainAdapter & { call(to: string, data: Uint8Array, block?: string): Promise<string>; rpc<T>(method: string, params: unknown[]): Promise<T> } {
   const url = trimSlash(rpcUrl);
   const def = NETS[net];
-  const doFetch = opts.fetchImpl ?? fetch;
+  const doFetch: typeof fetch = opts.fetchImpl ?? ((u, i) => fetch(u, i));
   let id = 0;
 
+  /** The first block in which this wallet saw a lock open, by lock id. */
+  const firstSeen = new Map<string, number>();
+
   async function rpc<T>(method: string, params: unknown[]): Promise<T> {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 20_000);
-    let res: Response;
+    let body: { result?: T; error?: { message?: string; code?: number } };
     try {
-      res = await doFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }), signal: ctrl.signal, credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' });
-    } catch {
-      throw new HttpError(`Could not reach the ${def.name} server. Check your connection.`, 0);
-    } finally {
-      clearTimeout(timer);
+      // A broadcast goes out once. Everything else is a question, and can be asked again.
+      body = await askJson(url, { jsonrpc: '2.0', id: ++id, method, params }, { timeout: 20_000, retry: method === 'eth_sendRawTransaction' ? 0 : 1, fetchImpl: doFetch });
+    } catch (e) {
+      const { status, message } = e as HttpError;
+      throw new HttpError(status === 0 ? `Could not reach the ${def.name} server. Check your connection.` : `The ${def.name} server answered with an error: ${message}`, status);
     }
-    if (!res.ok) throw new HttpError(`The ${def.name} server answered with error ${res.status}.`, res.status);
-    const body = (await res.json()) as { result?: T; error?: { message?: string; code?: number } };
-    if (body.error) throw new HttpError(body.error.message || `The ${def.name} server refused the request.`, 400);
+    if (body.error) throw new HttpError(body.error.message?.replace(/^\[Request ID: [^\]]*\]\s*/, '') || `The ${def.name} server refused the request.`, 400);
+    if (!('result' in body)) throw new HttpError(`The ${def.name} server answered with something the wallet cannot read.`, 502);
     return body.result as T;
   }
+
+  /** A number the wallet is about to rely on. An answer that is not one is an error, not a zero. */
+  async function quantity(method: string, params: unknown[]): Promise<bigint> {
+    const h = await rpc<string>(method, params);
+    if (typeof h !== 'string' || !/^0x[0-9a-f]+$/i.test(h)) throw new HttpError(`The ${def.name} server answered with something the wallet cannot read.`, 502);
+    return BigInt(h);
+  }
+  const coins = (address: string) => quantity('eth_getBalance', [address, 'latest']);
+
+  const codeAt = (address: string) => rpc<string>('eth_getCode', [address, 'latest']);
 
   const call = (to: string, data: Uint8Array, block = 'latest') => rpc<string>('eth_call', [{ to, data: hex0x(data) }, block]);
 
@@ -119,11 +142,20 @@ export function evmAdapter(net: EvmNetId, rpcUrl: string, opts: RpcOptions = {})
     rpc,
     call,
 
-    async getBalance(address, assets = assetsOn(net)) {
-      return pool(assets, 4, async (a: AssetDef): Promise<Balance> => {
-        if (a.kind === 'native') return { asset: a.id, amount: num(await rpc<string>('eth_getBalance', [address, 'latest'])) };
-        return { asset: a.id, amount: wordToBig(abiWords(await call(a.contract!, erc20.balanceOf(address)))[0] ?? new Uint8Array(32)) };
+    async getBalance(address, assets = assetsOn(net), missed) {
+      const rows = await pool(assets, 4, async (a: AssetDef): Promise<Balance | null> => {
+        if (a.kind === 'native') return { asset: a.id, amount: await coins(address) };
+        try {
+          const [word] = abiWords(await call(a.contract!, erc20.balanceOf(address)));
+          if (!word) throw new HttpError(`The ${a.ticker} contract gave no answer.`, 502);
+          return { asset: a.id, amount: wordToBig(word) };
+        } catch (e) {
+          if (!missed) throw e;
+          missed(a.id, (e as Error).message);
+          return null;
+        }
       });
+      return rows.filter((r): r is Balance => r !== null);
     },
 
     getHistory: async (): Promise<Activity[]> => [],
@@ -144,7 +176,7 @@ export function evmAdapter(net: EvmNetId, rpcUrl: string, opts: RpcOptions = {})
     estimateFee: fees,
 
     async buildUnsignedTx(from, intent): Promise<UnsignedTx> {
-      const [nonceHex, fee, balance] = await Promise.all([rpc<string>('eth_getTransactionCount', [from, 'pending']), fees(), rpc<string>('eth_getBalance', [from, 'latest'])]);
+      const [nonceHex, fee, balance] = await Promise.all([rpc<string>('eth_getTransactionCount', [from, 'pending']), fees(), coins(from)]);
       let to: string | null;
       let value = 0n;
       let data: Uint8Array = new Uint8Array();
@@ -156,7 +188,7 @@ export function evmAdapter(net: EvmNetId, rpcUrl: string, opts: RpcOptions = {})
         data = erc20.transfer(intent.to, intent.amount);
       } else if (intent.kind === 'nft') {
         to = intent.contract;
-        data = erc721.safeTransferFrom(from, intent.to, intent.tokenId);
+        data = net === 'hedera' && isHederaNative(await codeAt(to)) ? erc721.transferFrom(from, intent.to, intent.tokenId) : erc721.safeTransferFrom(from, intent.to, intent.tokenId);
       } else if (intent.kind === 'multi') {
         to = intent.contract;
         data = erc1155.safeTransferFrom(from, intent.to, intent.tokenId, intent.amount);
@@ -166,16 +198,28 @@ export function evmAdapter(net: EvmNetId, rpcUrl: string, opts: RpcOptions = {})
       } else {
         ({ to, value, data } = intent.call);
       }
+      const all = intent.kind === 'coin' && intent.amount === 'max';
+      const uneven = coinAmountProblem(net, value);
+      if (uneven) throw new Error(uneven);
+      const short = all ? `The balance is too small to cover the network fee on ${def.name}.` : `Not enough ${def.ticker} for this and its network fee. On ${def.name}, fees are paid in ${def.ticker}.`;
+      // Asked before the node is: every node has its own words for an address that cannot pay, and few of them help.
+      if (balance === 0n || balance < value) throw new Error(short);
+      const coinUnit = def.coinUnit ?? 1n;
       // What the node estimates, with a quarter on top: an estimate that is exactly right one block can be short the next.
-      const estimate = num(await rpc<string>('eth_estimateGas', [{ from, ...(to ? { to } : {}), value: toHex(intent.kind === 'coin' && intent.amount === 'max' ? 1n : value), data: hex0x(data) }]));
+      const estimate = num(
+        await rpc<string>('eth_estimateGas', [{ from, ...(to ? { to } : {}), value: toHex(all ? coinUnit : value), data: hex0x(data) }]).catch((e: Error) => {
+          throw CANNOT_PAY.test(e.message) ? new Error(short) : e;
+        }),
+      );
       const gas = (estimate * 5n) / 4n;
       const price = fee.normal;
       const maxFee = gas * price;
-      if (intent.kind === 'coin' && intent.amount === 'max') {
-        value = num(balance) - maxFee;
-        if (value <= 0n) throw new Error(`The balance is too small to cover the network fee on ${def.name}.`);
-      } else if (num(balance) < value + maxFee) {
-        throw new Error(`Not enough ${def.ticker} for this and its network fee. On ${def.name}, fees are paid in ${def.ticker}.`);
+      if (all) {
+        value = balance - maxFee;
+        value -= value > 0n ? value % coinUnit : 0n;
+        if (value <= 0n) throw new Error(short);
+      } else if (balance < value + maxFee) {
+        throw new Error(`${short} It can cost up to ${formatUnits(maxFee, def.decimals, 6)} ${def.ticker} in fees.`);
       }
       const tx: EvmTx = { chainId: def.chainId!, nonce: Number(num(nonceHex)), to, value, data, gas, ...(fee.tip !== undefined ? { maxFeePerGas: price, maxPriorityFeePerGas: fee.tip < price ? fee.tip : price } : { gasPrice: price }) };
       return { family: 'evm', tx, maxFee };
@@ -186,9 +230,11 @@ export function evmAdapter(net: EvmNetId, rpcUrl: string, opts: RpcOptions = {})
     async readLock(terms: SwapTerms, side: Side): Promise<LockView> {
       const lock = evmLock(terms, side);
       // A lock is only worth anything inside the reviewed contract. The code at the address is hashed and compared first.
-      if (!isBurnerHtlc(await rpc<string>('eth_getCode', [lock.contract, 'latest']))) return { state: 'open', ok: false, problem: 'the lock contract at that address is not the reviewed one', confirmations: 0 };
-      const read = async (block: string) => parseLock(await call(lock.contract, readLockCall(evmLockId(lock)), block));
+      if (!isBurnerHtlc(await codeAt(lock.contract))) return { state: 'open', ok: false, problem: 'the lock contract at that address is not the reviewed one', confirmations: 0 };
+      const id = evmLockId(lock);
+      const read = async (block: string) => parseLock(await call(lock.contract, readLockCall(id), block));
       const now = await read('latest');
+      if (now.state !== 'open') firstSeen.delete(id);
       if (now.state === 'none') return { state: 'none', ok: false, confirmations: 0 };
       if (now.state !== 'open') return { state: now.state, ok: true, confirmations: 1, ...(now.secret ? { secret: now.secret } : {}) };
       let problem = lockProblem(now, lock);
@@ -197,16 +243,26 @@ export function evmAdapter(net: EvmNetId, rpcUrl: string, opts: RpcOptions = {})
         const holder = wordToAddress(abiWords(await call(lock.token, erc721.ownerOf(lock.tokenId)))[0]);
         if (holder.toLowerCase() !== lock.contract.toLowerCase()) problem = 'the token is not in the lock contract';
       }
-      // Confirmations without knowing the transaction: was the lock already there this many blocks ago?
+      // Confirmations without knowing the transaction. This wallet's own count starts at the block in which it first saw
+      // the lock, so it can only be too low, never too high.
       const need = POLICY.confirmations[net] ?? 6;
-      let confirmations = 1;
-      try {
-        const tip = Number(num(await rpc<string>('eth_blockNumber', [])));
-        if ((await read(toHex(Math.max(0, tip - need + 1)))).state === 'open') confirmations = need;
-      } catch {
-        /* a node without recent history: count it as freshly mined */
+      const tip = Number(await quantity('eth_blockNumber', []));
+      firstSeen.set(id, Math.min(firstSeen.get(id) ?? tip, tip));
+      let confirmations = Math.min(need, tip - firstSeen.get(id)! + 1);
+      // Where the node remembers, ask instead: was the lock already there this many blocks ago?
+      if (confirmations < need && !NO_PAST.includes(net)) {
+        try {
+          if ((await read(toHex(Math.max(0, tip - need + 1)))).state === 'open') confirmations = need;
+        } catch {
+          /* a node without recent history: the count above goes on */
+        }
       }
       return { state: 'open', ok: !problem, ...(problem ? { problem } : {}), confirmations };
+    },
+
+    async whyNotLockable(contract) {
+      if (net !== 'hedera' || !isHederaNative(await codeAt(contract))) return null;
+      return 'That is one of Hedera\'s native tokens. The swap lock is a contract, and native tokens cannot be sent into it the way a lock needs. Tokens that are contracts themselves work.';
     },
 
     async isMined(txid) {

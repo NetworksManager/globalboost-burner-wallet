@@ -15,6 +15,7 @@ import { buildRedeem, htlcAddress } from '../src/core/swap/htlc-utxo';
 import { acceptOffer, evmLock, hashOfSecret, utxoLock, type SwapOffer } from '../src/core/swap/terms';
 import { buildLock, type KeyPair, type Utxo } from '../src/core/tx';
 import { EvmChain } from './helpers/evm-chain';
+import { parseTx } from './helpers/script';
 import { UtxoChain } from './helpers/utxo-chain';
 
 const key = (n: string) => sha256(new TextEncoder().encode(n));
@@ -78,7 +79,7 @@ describe('Dogecoin through a Blockbook server', () => {
       '/api/v2/utxo/Dexample': [{ txid: 'a'.repeat(64), vout: 0, value: '4100000000', height: 5, confirmations: 20 }, { txid: 'b'.repeat(64), vout: 0, value: '100000', confirmations: 3 }],
       '/api/v2/estimatefee/2': { result: '0.05' },
       '/api/v2/estimatefee/6': { result: '0.01' },
-      '/api/v2/estimatefee/50': { result: '-1' },
+      '/api/v2/estimatefee/25': { result: '-1' },
     });
     expect(await p.getBalances(w)).toEqual([{ address: 'Dexample', type: 'pkh', confirmed: 4_200_000_000, pending: -100_000_000, txCount: 5 }]);
     // A 0.001 DOGE coin is what Doginals sit on: held back.
@@ -95,14 +96,18 @@ describe('Dogecoin through a Blockbook server', () => {
 
 describe('networks the wallet can watch but not act on yet', () => {
   it('reads a balance from each, including an account that does not exist yet', async () => {
-    serve({ getBalance: { result: { value: 2_400_000_000 } }, getTokenAccountsByOwner: { result: { value: [{ account: { data: { parsed: { info: { tokenAmount: { amount: '40000000' } } } } } }] } } });
-    expect(await watchAdapter('sol', 'https://sol.example').getBalance('So1', [asset('sol')!, asset('usdc@sol')!])).toEqual([{ asset: 'sol', amount: 2_400_000_000n }, { asset: 'usdc@sol', amount: 40_000_000n }]);
+    // A real owner and a real token: the account that holds it is worked out here, and the address was read off the chain.
+    const owner = '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM';
+    const usdc = asset('usdc@sol')!;
+    const seen = serve({ getBalance: { result: { value: 2_400_000_000 } }, getMultipleAccounts: { result: { value: [{ data: { parsed: { info: { mint: usdc.contract, owner, tokenAmount: { amount: '40000000' } } } } }, null] } } });
+    expect(await watchAdapter('sol', 'https://sol.example').getBalance(owner, [asset('sol')!, usdc, asset('usdt@sol')!])).toEqual([{ asset: 'sol', amount: 2_400_000_000n }, { asset: 'usdc@sol', amount: 40_000_000n }, { asset: 'usdt@sol', amount: 0n }]);
+    expect(seen[1]).toContain('FGETo8T8wMcN2wCjav8VK6eh3dLk63evNDPxzLSJra8B');
     serve({ '/v1/accounts/Tabc': { data: [{ balance: 1_500_000_000, trc20: [{ TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t: '75000000' }] }] } });
     expect(await watchAdapter('tron', 'https://tron.example').getBalance('Tabc', assetsOn('tron'))).toEqual([{ asset: 'tron', amount: 1_500_000_000n }, { asset: 'usdt@tron', amount: 75_000_000n }]);
     serve({ query: { error: { cause: { name: 'UNKNOWN_ACCOUNT' } } } });
     expect(await watchAdapter('near', 'https://near.example').getBalance('ab'.repeat(32), [])).toEqual([{ asset: 'near', amount: 0n }]);
-    serve({ suix_getBalance: { result: { totalBalance: '120000000000' } } });
-    expect((await watchAdapter('sui', 'https://sui.example').getBalance('0x1', []))[0].amount).toBe(120_000_000_000n);
+    serve({ '/graphql': { data: { address: { balance: { totalBalance: '120000000000' } } } } });
+    expect((await watchAdapter('sui', 'https://sui.example/graphql').getBalance('0x1', []))[0].amount).toBe(120_000_000_000n);
     serve({ '/accounts/GABC': { balances: [{ asset_type: 'credit_alphanum4', balance: '5.0' }, { asset_type: 'native', balance: '800.1234567' }] } });
     expect((await watchAdapter('xlm', 'https://xlm.example').getBalance('GABC', []))[0].amount).toBe(8_001_234_567n);
     serve({});
@@ -111,6 +116,11 @@ describe('networks the wallet can watch but not act on yet', () => {
     expect((await watchAdapter('xrp', 'https://xrp.example').getBalance('rABC', []))[0].amount).toBe(310_000_000n);
     serve({ '/api/v2/address/t1abc?details=basic': { balance: '80000000' } });
     expect((await watchAdapter('zec', 'https://zec.example').getBalance('t1abc', []))[0].amount).toBe(80_000_000n);
+    // The two Zcash explorers write the same number in two ways.
+    serve({ '/api/v1/address/t1abc': { balance_zat: 80_000_000 } });
+    expect((await watchAdapter('zec', 'https://explorer.example/api/v1').getBalance('t1abc', []))[0].amount).toBe(80_000_000n);
+    serve({ '/api/address/t1abc': { balanceZat: '70000000' } });
+    expect((await watchAdapter('zec', 'https://explorer.example/api').getBalance('t1abc', []))[0].amount).toBe(70_000_000n);
   });
 
   it('says plainly what it cannot do, and never guesses a Monero balance', async () => {
@@ -138,6 +148,7 @@ const maker = { ...pair('maker a'), evm: key('maker a evm') };
 const taker = { ...pair('taker a'), evm: key('taker a evm') };
 const secret = key('adapter secret');
 const T0 = 1_800_000_000;
+const paidTo = (raw: string, script: Uint8Array) => parseTx(raw).outputs.reduce((n, o) => n + (hex.encode(o.script) === hex.encode(script) ? Number(o.value) : 0), 0);
 let built: Record<string, Compiled>;
 beforeAll(() => {
   built = compile(true);
@@ -215,9 +226,12 @@ describe('the Bitcoin-style adapter reading a lock', () => {
     // A provider that answers from the test ledger, the way an explorer answers from a chain.
     const provider = {
       chain: 'bsty',
-      getHistory: async (w: { address: string }[]) => ledger.touching(parseAddress(w[0].address, 'bsty')!.script).map((txid) => ({ chain: 'bsty', txid, time: null, height: ledger.heightOf(txid), confirmed: true, delta: 0, fee: null, others: [], inscriptions: [], hasData: false })),
+      getHistory: async (w: { address: string }[]) => ledger.touching(parseAddress(w[0].address, 'bsty')!.script).map((txid) => ({ chain: 'bsty', txid, time: null, height: ledger.heightOf(txid), confirmed: true, delta: paidTo(ledger.getRawTx(txid), parseAddress(w[0].address, 'bsty')!.script), fee: null, others: [], inscriptions: [], hasData: false })),
       getRawTx: async (txid: string) => ledger.getRawTx(txid),
       getTipHeight: async () => ledger.height,
+      getUnspent: async (address: string) => ledger.unspent().filter((u) => u.scriptHex === hex.encode(parseAddress(address, 'bsty')!.script)),
+      getOutspend: async (txid: string, vout: number) => ledger.outspend(txid, vout),
+      getTx: async (txid: string) => ({ txid, confirmed: true, height: ledger.heightOf(txid), time: null, inputs: [], outputs: [] }),
       getInscription: async () => ({ location }),
       explorerTx: () => '',
       explorerAddress: () => '',

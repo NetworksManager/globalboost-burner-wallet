@@ -4,10 +4,12 @@ import { ArrowDownLeft, ArrowUpRight, ChevronRight, Flame, HandCoins, Plus, Radi
 import type { HistoryItem } from '../../chain/types';
 import { formatCoin, glanceDecimals, shortAddr, timeAgo } from '../../core/format';
 import { CHAINS, type ChainId } from '../../core/networks';
+import { lifeOf, SETTLEMENT, settlementOf } from '../../core/privacy';
 import { createBurner, refresh, updateSettings } from '../../state/actions';
 import { useStore } from '../../state/store';
 import { Coin, heatColor } from '../components/Coin';
 import { InscriptionArt, InscriptionThumb } from '../components/Media';
+import { HeatNote, LifeLine, PrivacyRow } from '../components/Privacy';
 import { Amount, Banner, ChainChip, Sheet, Spinner } from '../components/ui';
 import { haptic } from '../haptics';
 import { useAccount, useChain, useHeat, useTotals } from '../hooks';
@@ -76,6 +78,10 @@ function Balance({ chain, lead }: { chain: ChainId; lead?: boolean }) {
 /** What the heat number means and what to do about it. */
 function HeatSheet({ onClose }: { onClose: () => void }) {
   const heat = useHeat();
+  const bsty = useTotals('bsty');
+  const btc = useTotals('btc');
+  const used = useChain('bsty').history.length + useChain('btc').history.length > 0;
+  const life = lifeOf({ used, empty: bsty.total + btc.total === 0, heat: heat.level });
   return (
     <Sheet title="Heat" onClose={onClose}>
       <div className="stack">
@@ -85,6 +91,10 @@ function HeatSheet({ onClose }: { onClose: () => void }) {
         </div>
         <div className="heatbar" aria-hidden><i style={{ left: `${heat.score}%` }} /></div>
         <p className="muted">{heat.advice}</p>
+        <div>
+          <LifeLine at={life.at} />
+          <p className="small muted" style={{ marginTop: 8 }}>{life.next}</p>
+        </div>
         <p className="small muted">
           Every payment leaves a public trace, and a key that lives in a browser carries more risk the more it is used and the more it holds. Heat rises with how recently and how often this burner was used, and with how far its balance is over your safe to leave line. It cools by itself when the burner rests.
         </p>
@@ -100,7 +110,13 @@ function HeatSheet({ onClose }: { onClose: () => void }) {
 export function ActivityRow({ h, onClick }: { h: HistoryItem; onClick?: () => void }) {
   const incoming = h.delta > 0;
   const ordinal = h.inscriptions[0];
-  const title = ordinal ? (incoming ? 'Inscription received' : 'Inscription sent') : incoming ? 'Received' : h.delta === 0 ? 'Moved' : 'Sent';
+  // A sale brings money in and a purchase takes it out, with the inscription going the other way.
+  const trade = useStore((s) => s.events.find((e) => e.txid === h.txid && (e.kind === 'bought' || e.kind === 'sold'))?.kind);
+  const held = useStore((s) => s.held.some((x) => x.txid === h.txid));
+  const at = settlementOf({ confirmed: h.confirmed, held });
+  // Nobody on the other side: it only changed places at home. (Before it is in a block the server does not say who is.)
+  const home = !incoming && h.confirmed && h.others.length === 0;
+  const title = trade ? (trade === 'sold' ? 'Sold' : 'Bought') : ordinal ? (incoming ? 'Inscription received' : home ? 'Inscription moved' : 'Inscription sent') : incoming ? 'Received' : home || h.delta === 0 ? 'Moved' : 'Sent';
   return (
     <button className="item" onClick={onClick}>
       <span className={`badge ${incoming ? 'in' : 'out'}`}>
@@ -112,8 +128,8 @@ export function ActivityRow({ h, onClick }: { h: HistoryItem; onClick?: () => vo
           <ChainChip chain={h.chain} />
         </span>
         <span className="small faint clip" style={{ display: 'block' }}>
-          {!h.confirmed && <span className="pending-dot" />}
-          {!h.confirmed ? 'Confirming' : h.time ? timeAgo(h.time) : ''}
+          {at === 'way' && <span className="pending-dot" />}
+          {at !== 'settled' ? <span className={at === 'hand' ? 'arc' : undefined}>{SETTLEMENT[at].label}</span> : h.time ? timeAgo(h.time) : ''}
           {h.others[0] ? ` ${incoming ? 'from' : 'to'} ` : ''}
           {h.others[0] && <PrivAddr a={h.others[0]} />}
         </span>
@@ -196,13 +212,16 @@ export function Home() {
           </div>
         </section>
 
+        {onboarded && <HeatNote />}
         <NearbyRow />
+        <PrivacyRow />
         {status?.note && <Banner kind="warn">{status.note}</Banner>}
         {!onboarded && (
           <section className="card stack tight">
             <h2 className="h2">Your burner is ready</h2>
+            <LifeLine at="Light" />
             <p className="muted small">
-              Its key was made in this browser a moment ago and never leaves it. There is no account and no seed phrase. Treat it like cash in a pocket: keep small amounts here and sweep the rest to a wallet you control offline.
+              It is temporary, like cash in a pocket. Its key was made in this browser a moment ago and never leaves it. We did not ask who you are, and there is nothing to sign up for. Put in what you need for today, use it, sweep what is left to your own wallet, and burn it.
             </p>
             <div className="row wrap" style={{ marginTop: 6 }}>
               <button className="btn primary sm" onClick={() => updateSettings({ onboarded: true })}>Got it</button>

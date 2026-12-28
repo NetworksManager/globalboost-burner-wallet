@@ -161,7 +161,13 @@ function seed(chain: ChainId, watch: WatchAddress[]): DemoState {
   };
 }
 
+/** How long the made-up network takes to confirm. */
+export const DEMO_BLOCK_MS = 25_000;
+
 const states = new Map<string, DemoState>();
+/** What was broadcast in the demo, and which transaction spent which coin. */
+const sent = new Map<string, { at: number; outputs: { address: string | null; scriptHex: string; value: number }[] }>();
+const spends = new Map<string, string>();
 /** Chains whose showcase data has been handed to a burner already. */
 const seeded = new Set<ChainId>();
 const wait = (ms = 220) => new Promise((r) => setTimeout(r, ms + Math.random() * 180));
@@ -226,86 +232,94 @@ export function demoProvider(chain: ChainId): ChainProvider {
       return 862_700;
     },
     async getTx(txid) {
-      return { txid, confirmed: true, time: now(), inputs: [], outputs: [] };
+      const t = sent.get(txid);
+      return { txid, confirmed: t ? Date.now() - t.at >= DEMO_BLOCK_MS : true, time: t ? Math.floor(t.at / 1000) : now(), inputs: [], outputs: t?.outputs ?? [] };
     },
     // Demo locks live in demo-multi.ts, not on the demo chain.
     getUnspent: async () => [],
-    getOutspend: async () => null,
+    getOutspend: async (txid, vout) => spends.get(`${txid}:${vout}`) ?? null,
 
-    /** Applies a signed transaction to the demo state: debits the sender and credits any demo burner it pays. */
+    /** Applies a signed transaction to the demo state: debits whoever's coins it spends and credits every address it pays. */
     async broadcast(rawHex) {
       await wait(500);
       const tx = btc.Transaction.fromRaw(hex.decode(rawHex), { allowUnknownOutputs: true });
       const net = CHAINS[chain].net;
-      // Data outputs (encrypted notes) have no address.
-      const addressOf = (o: number): string | undefined => {
-        try {
-          return tx.getOutputAddress(o, net);
-        } catch {
-          return undefined;
+      const prefix = chain + ':';
+      // Take the coins out of whichever wallets held them. Several people can share one transaction (a pool, a purchase).
+      const spentBy = new Map<DemoState, Utxo[]>();
+      const inputs: { value: number; inscriptions: Utxo['inscriptions'] }[] = [];
+      for (let i = 0; i < tx.inputsLength; i++) {
+        const inp = tx.getInput(i);
+        const id = hex.encode(inp.txid!);
+        for (const [key, s] of states) {
+          if (!key.startsWith(prefix)) continue;
+          const at = s.utxos.findIndex((u) => u.txid === id && u.vout === inp.index);
+          if (at < 0) continue;
+          const [coin] = s.utxos.splice(at, 1);
+          spends.set(`${id}:${inp.index}`, tx.id);
+          spentBy.set(s, [...(spentBy.get(s) ?? []), coin]);
+          inputs.push({ value: coin.value, inscriptions: coin.inscriptions });
         }
-      };
-      const confirmLater = (s: DemoState) =>
+      }
+      if (spentBy.size === 0) return tx.id;
+
+      // First in, first out: find the output each inscribed unit lands in, and where in it.
+      const outputs = Array.from({ length: tx.outputsLength }, (_, o) => {
+        let address: string | null = null;
+        try {
+          address = tx.getOutputAddress(o, net) ?? null;
+        } catch {
+          /* a data output has no address */
+        }
+        return { address, value: Number(tx.getOutput(o).amount ?? 0n), inscriptions: [] as Utxo['inscriptions'] };
+      });
+      sent.set(tx.id, { at: Date.now(), outputs: outputs.map((o) => ({ address: o.address, scriptHex: '', value: o.value })) });
+      let before = 0;
+      for (const i of inputs) {
+        for (const insc of i.inscriptions) {
+          let pos = before + (insc.offset ?? 0);
+          const to = outputs.find((o) => (pos < o.value ? true : ((pos -= o.value), false)));
+          to?.inscriptions.push({ ...insc, offset: pos });
+        }
+        before += i.value;
+      }
+
+      const objects = new Map([...spentBy.keys()].flatMap((s) => [...s.inscriptions]));
+      const received = new Map<DemoState, { value: number; inscriptions: Utxo['inscriptions'] }>();
+      outputs.forEach((o, vout) => {
+        if (!o.address) return;
+        // Pays another demo wallet, or one nobody has opened yet: it finds the coins when somebody does.
+        const to = states.get(prefix + o.address) ?? { utxos: [], history: [], inscriptions: new Map<string, DemoInscription>() };
+        states.set(prefix + o.address, to);
+        to.utxos.push({ txid: tx.id, vout, value: o.value, address: o.address, type: 'tr', confirmed: false, height: null, inscriptions: o.inscriptions, hold: o.inscriptions.length ? 'inscription' : undefined });
+        for (const i of o.inscriptions) {
+          const object = objects.get(i.id);
+          for (const s of spentBy.keys()) if (s !== to) s.inscriptions.delete(i.id);
+          if (object) to.inscriptions.set(i.id, object);
+        }
+        const r = received.get(to) ?? { value: 0, inscriptions: [] };
+        received.set(to, { value: r.value + o.value, inscriptions: [...r.inscriptions, ...o.inscriptions] });
+      });
+
+      const fee = inputs.reduce((n, i) => n + i.value, 0) - outputs.reduce((n, o) => n + o.value, 0);
+      const payers = [...spentBy.values()].flat().map((u) => u.address);
+      for (const s of new Set([...spentBy.keys(), ...received.keys()])) {
+        const spent = spentBy.get(s) ?? [];
+        const got = received.get(s) ?? { value: 0, inscriptions: [] };
+        const mine = new Set([...spent.map((u) => u.address), ...s.utxos.map((u) => u.address)]);
+        const others = spent.length ? outputs.flatMap((o) => (o.address && !mine.has(o.address) ? [o.address] : [])) : payers.slice(0, 1);
+        // What came or went, not what only changed places at home.
+        const left = spent.flatMap((u) => u.inscriptions).filter((i) => !got.inscriptions.some((g) => g.id === i.id));
+        const came = got.inscriptions.filter((i) => !spent.some((u) => u.inscriptions.some((x) => x.id === i.id)));
+        s.history.unshift({
+          chain, txid: tx.id, time: now(), height: null, confirmed: false, delta: got.value - spent.reduce((n, u) => n + u.value, 0), fee: spent.length ? fee : null,
+          others: [...new Set(others)].slice(0, 4), inscriptions: [...left, ...came].map((i) => ({ id: i.id, number: i.number, kind: i.kind })), hasData: false,
+        });
         setTimeout(() => {
           for (const u of s.utxos) if (u.txid === tx.id) { u.confirmed = true; u.height = 862_700; }
           const h = s.history.find((x) => x.txid === tx.id);
           if (h) { h.confirmed = true; h.height = 862_700; }
-        }, 25_000);
-
-      // Several people can share one transaction (a pool), so the coins and the fee are counted over all of them.
-      let outTotal = 0;
-      for (let o = 0; o < tx.outputsLength; o++) outTotal += Number(tx.getOutput(o).amount ?? 0n);
-      const ids = new Set(Array.from({ length: tx.inputsLength }, (_, i) => `${hex.encode(tx.getInput(i).txid!)}:${tx.getInput(i).index}`));
-      let inTotal = 0;
-      for (const [key, s] of states) if (key.startsWith(chain + ':')) for (const u of s.utxos) if (ids.has(`${u.txid}:${u.vout}`)) inTotal += u.value;
-      let credited = false;
-
-      for (const [key, s] of [...states]) {
-        if (!key.startsWith(chain + ':')) continue;
-        const spent: Utxo[] = [];
-        for (let i = 0; i < tx.inputsLength; i++) {
-          const inp = tx.getInput(i);
-          const id = hex.encode(inp.txid!);
-          const at = s.utxos.findIndex((u) => u.txid === id && u.vout === inp.index);
-          if (at >= 0) spent.push(...s.utxos.splice(at, 1));
-        }
-        if (spent.length === 0) continue;
-        const mine = new Set(spent.map((u) => u.address));
-        // Inscribed inputs come first and map one-to-one onto the first outputs.
-        const carried = spent.filter((u) => u.inscriptions.length);
-        let delta = -spent.reduce((n, u) => n + u.value, 0);
-        const moved: HistoryItem['inscriptions'] = [];
-        const others: string[] = [];
-        for (let o = 0; o < tx.outputsLength; o++) {
-          const addr = addressOf(o);
-          const value = Number(tx.getOutput(o).amount ?? 0n);
-          const insc = carried[o]?.inscriptions ?? [];
-          if (addr && mine.has(addr)) {
-            delta += value;
-            s.utxos.push({ txid: tx.id, vout: o, value, address: addr, type: 'tr', confirmed: false, height: null, inscriptions: insc, hold: insc.length ? 'inscription' : undefined });
-            continue;
-          }
-          if (!addr) continue;
-          others.push(addr);
-          if (credited) continue;
-          // Pay another demo burner (for example a shared one): it sees the coins arrive.
-          const key2 = chain + ':' + addr;
-          const to = states.get(key2) ?? { utxos: [], history: [], inscriptions: new Map<string, DemoInscription>() };
-          states.set(key2, to);
-          to.utxos.push({ txid: tx.id, vout: o, value, address: addr, type: 'tr', confirmed: false, height: null, inscriptions: insc, hold: insc.length ? 'inscription' : undefined });
-          to.history.unshift({ chain, txid: tx.id, time: now(), height: null, confirmed: false, delta: value, fee: null, others: [...mine].slice(0, 1), inscriptions: insc.map((i) => ({ id: i.id, number: i.number, kind: i.kind })), hasData: false });
-          for (const i of insc) {
-            moved.push({ id: i.id, number: i.number, kind: i.kind });
-            const obj = s.inscriptions.get(i.id);
-            if (obj) to.inscriptions.set(i.id, obj);
-            s.inscriptions.delete(i.id);
-          }
-          confirmLater(to);
-        }
-        credited = true;
-        const fee = inTotal - outTotal;
-        s.history.unshift({ chain, txid: tx.id, time: now(), height: null, confirmed: false, delta, fee, others: [...new Set(others)].slice(0, 4), inscriptions: moved, hasData: false });
-        confirmLater(s);
+        }, DEMO_BLOCK_MS);
       }
       return tx.id;
     },
@@ -376,7 +390,43 @@ export function demoGrant(chain: ChainId, address: string, value: number): Utxo 
   return coin;
 }
 
+/** Demo only: the made-up sellers of the demo market, each with one piece of artwork on a coin of their own. */
+export const DEMO_ART: [number, string, string, string, number, Record<string, string>][] = [
+  [3, '#4be3a0', '#f5f8ff', '#07201a', 15, { Ring: 'Mint', Core: 'White Hot', Finish: 'Brushed', Spokes: '15' }],
+  [11, '#ffb547', '#3d7bff', '#120d24', 20, { Ring: 'Amber', Core: 'Boost Blue', Finish: 'Mirror', Spokes: '20' }],
+  [33, '#d97bff', '#ff3348', '#1a0b26', 11, { Ring: 'Violet', Core: 'Ember', Finish: 'Forged', Spokes: '11' }],
+  [64, '#3fe5ff', '#4be3a0', '#06182a', 32, { Ring: 'Arc', Core: 'Mint', Finish: 'Mirror', Spokes: '32' }],
+  [77, '#ff3348', '#ffb547', '#200a0c', 7, { Ring: 'Ember', Core: 'Amber', Finish: 'Forged', Spokes: '7' }],
+  [90, '#d9e2f5', '#3d7bff', '#0a0c24', 28, { Ring: 'Chrome', Core: 'Boost Blue', Finish: 'Brushed', Spokes: '28' }],
+];
+
+export function demoMint(address: string, n: number): { coin: Utxo; card: InscriptionCard } {
+  const [, ring, core, bg, spokes, traits] = DEMO_ART.find((a) => a[0] === n)!;
+  const t = now();
+  const title = `Boost Runner #${String(n).padStart(2, '0')}`;
+  const i: DemoInscription = {
+    id: fakeTxid(`bsty-runner-${n}`) + 'i0', number: 4100 + n * 3, contentType: 'image/svg+xml', body: runnerSvg(n, ring, core, bg, spokes), title,
+    metadata: { name: title, collection: 'Boost Runners', description: 'One of the Boost Runners, generated for the GlobalBoost Burner demo.', attributes: Object.entries(traits).map(([trait_type, value]) => ({ trait_type, value })) },
+    genesisHeight: 860_400 + n * 9, genesisTime: t - (90 - n / 2) * 86400,
+  };
+  const coin: Utxo = { txid: i.id.slice(0, 64), vout: 0, value: 10_000, address, type: 'tr', confirmed: true, height: 860_500, inscriptions: [{ id: i.id, number: i.number, offset: 0, kind: 'svg' }], hold: 'inscription' };
+  states.set('bsty:' + address, { utxos: [coin], history: [], inscriptions: new Map([[i.id, i]]) });
+  return { coin, card: { chain: 'bsty', id: i.id, number: i.number, contentType: i.contentType, kind: 'svg', contentLength: i.body.length, genesisHeight: i.genesisHeight, genesisTime: i.genesisTime, location: { txid: coin.txid, vout: 0, offset: 0 }, outputValue: coin.value, address, title } };
+}
+
+/** Demo only: the coins of any made-up wallet, as the market would see them, and one wallet's card for an inscription. */
+export const demoCoins = (address: string): Utxo[] => states.get('bsty:' + address)?.utxos ?? [];
+export function demoHolder(inscription: string): { coin: Utxo; title: string | null } | null {
+  for (const [k, s] of states) {
+    const coin = k.startsWith('bsty:') && s.utxos.find((u) => u.inscriptions.some((i) => i.id === inscription));
+    if (coin) return { coin, title: s.inscriptions.get(inscription)?.title ?? null };
+  }
+  return null;
+}
+
 export function resetDemo(): void {
   states.clear();
   seeded.clear();
+  sent.clear();
+  spends.clear();
 }

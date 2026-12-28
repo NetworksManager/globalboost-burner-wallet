@@ -10,6 +10,7 @@ import { ENDPOINT_LABEL, NET_ENDPOINTS, type EndpointKey } from '../../chain/end
 import { EVM_NET_IDS, NETS } from '../../core/assets';
 import { saveEndpoints, useMulti } from '../../state/multi';
 import { PinPad } from '../components/PinPad';
+import { LocalMode } from '../components/Privacy';
 import { Banner, Field, PageHead, Segmented, Sheet, Switch } from '../components/ui';
 import { go, useRoute } from '../router';
 import { installPrompt } from '../install';
@@ -146,6 +147,7 @@ export function Settings() {
         </div>
       </section>
 
+      <LocalMode />
       <NearbySettings />
 
       <section className="card stack">
@@ -174,7 +176,7 @@ export function Settings() {
 
       <section className="card stack">
         <h2 className="h2">Servers</h2>
-        <p className="small muted">The wallet reads public chain data from these and relays signed transactions through them. They never see a key. Point them at your own to keep your addresses to yourself.</p>
+        <p className="small muted">The wallet reads public chain data from these and relays signed transactions through them. The Ordpool server also runs the market. They never see a key. Point them at your own to keep your addresses to yourself.</p>
         <Field label="GlobalBoost: Ordpool server"><input className="input mono" value={ep.ordpool} onChange={(e) => setEp({ ...ep, ordpool: e.target.value })} /></Field>
         <Field label="Bitcoin: Esplora API"><input className="input mono" value={ep.esplora} onChange={(e) => setEp({ ...ep, esplora: e.target.value })} /></Field>
         <Field label="Bitcoin Ordinals: ord server"><input className="input mono" value={ep.ord} onChange={(e) => setEp({ ...ep, ord: e.target.value })} /></Field>

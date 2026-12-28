@@ -13,6 +13,7 @@ import { reachable, toast, useStore, type Exchange, type Person } from '../../st
 import { Field, roomWord } from '../components/Field';
 import { GiveSheet, type Recipient } from '../components/GiveSheet';
 import { PairSheet } from '../components/PairSheet';
+import { LocalMode } from '../components/Privacy';
 import { Amount, Banner, Sheet, Spinner, Switch } from '../components/ui';
 import { haptic } from '../haptics';
 import { useAccount, useHeat, useTotals } from '../hooks';
@@ -110,6 +111,7 @@ function Dark({ onPair }: { onPair: () => void }) {
         <p className="muted" style={{ marginTop: 6 }}>Give, ask and write to the people in the room as easily as handing over cash. It works without internet, and settles when there is some.</p>
       </div>
       <Ways onPair={onPair} />
+      <LocalMode />
       <section className="card stack tight">
         <h2 className="h2">What others can tell</h2>
         <p className="small muted">
@@ -144,13 +146,14 @@ function AskCard({ x, onGive }: { x: Exchange; onGive: () => void }) {
 function Waiting() {
   const held = useStore((s) => s.held);
   const online = useStore(reachable);
+  const local = useStore((s) => s.settings.localOnly);
   const mine = held.filter((h) => h.role !== 'carried').length;
   const carried = held.length - mine;
   if (!held.length) return null;
   return (
     <Banner kind={online ? 'info' : 'warn'}>
       <Hourglass size={15} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 4 }} />
-      {mine > 0 && <><b>{mine} payment{mine === 1 ? '' : 's'} in hand.</b> {online ? 'Settling now.' : 'Signed and kept here until there is a connection.'} </>}
+      {mine > 0 && <><b>{mine} payment{mine === 1 ? '' : 's'} in hand.</b> {online ? 'Settling now.' : local ? 'Local mode keeps them off the internet. They settle when the other side is online, or when you leave it.' : 'Signed and kept here until there is a connection.'} </>}
       {carried > 0 && <>Carrying {carried} for others.</>}
     </Banner>
   );
@@ -187,6 +190,7 @@ export function Nearby() {
   const demo = useStore((s) => s.settings.demo);
   const offline = useStore((s) => s.pretendOffline);
   const online = useStore((s) => s.online);
+  const local = useStore((s) => s.settings.localOnly);
   const totals = useTotals('bsty');
   const people = usePeople();
   const offered = route.parts[0] === 'pair' ? route.parts[1] : undefined;
@@ -250,7 +254,7 @@ export function Nearby() {
           )}
         </span>
         {nearby.links.some((l) => l.state === 'reconnecting') && <span className="chip">Reconnecting</span>}
-        {(!online || offline) && <span className="chip"><WifiOff size={13} /> No internet</span>}
+        {!local && (!online || offline) && <span className="chip"><WifiOff size={13} /> No internet</span>}
       </div>
       {people.length > 0 && burners.length > 0 && totals.spendable > 0 && !exchanges.some((x) => x.kind === 'give' && x.direction === 'out') && (
         <Banner><b>Press and hold someone to give.</b> The longer you hold, the more it is. A tap opens the conversation.</Banner>
@@ -261,6 +265,8 @@ export function Nearby() {
         <AskCard key={x.peer + x.id} x={x} onGive={() => setGiving({ to: { key: x.peer, name: x.peerName, hue: people.find((p) => p.key === x.peer)?.hue ?? 210 }, amount: x.amount, askId: x.id })} />
       ))}
       <Waiting />
+
+      <LocalMode />
 
       <div className="row between">
         <h2 className="h2 row tight"><Droplets size={19} className="arc" /> Pools</h2>
@@ -288,7 +294,7 @@ export function Nearby() {
           </div>
           <Switch checked={nearby.open} onChange={setOpen} label="Take part" />
         </div>
-        {demo && (
+        {demo && !local && (
           <div className="row between">
             <div>
               <div style={{ fontWeight: 600 }}>Pretend there is no internet</div>

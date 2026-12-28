@@ -1,6 +1,6 @@
 /** App shell: top bar, routes, tab bar, global shortcuts and the overlays that can appear anywhere. */
 import { useCallback, useEffect, useState } from 'react';
-import { ChevronDown, Command, Eye, EyeOff, Flame, Gamepad2, Gem, Lock, Menu, Radio, UsersRound } from 'lucide-react';
+import { ChevronDown, Command, Eye, EyeOff, Flame, Gamepad2, Gem, Lock, Menu, Radio, ShieldCheck, UsersRound } from 'lucide-react';
 import { formatCoin } from './core/format';
 import { NETS, type NetId } from './core/assets';
 import { CHAINS } from './core/networks';
@@ -12,6 +12,7 @@ import { DEMO_BUILD, getState, toast, useStore } from './state/store';
 import { Coin } from './ui/components/Coin';
 import { Palette, SHORTCUTS } from './ui/components/Palette';
 import { PinPad } from './ui/components/PinPad';
+import { PrivacySheet } from './ui/components/Privacy';
 import { Banner, Sheet, Spinner, Toasts } from './ui/components/ui';
 import { useAccount, useHeat } from './ui/hooks';
 import { go, useRoute } from './ui/router';
@@ -22,6 +23,7 @@ import { Burn } from './ui/screens/Burn';
 import { Burners } from './ui/screens/Burners';
 import { Fund } from './ui/screens/Fund';
 import { Home } from './ui/screens/Home';
+import { ListingPage, Market } from './ui/screens/Market';
 import { More } from './ui/screens/More';
 import { Nearby } from './ui/screens/Nearby';
 import { InscriptionPage, Ordinals } from './ui/screens/Ordinals';
@@ -158,7 +160,7 @@ const TABS: [string, string, typeof Flame, string[]][] = [
   ['/', 'Burner', Flame, ['', 'send', 'receive', 'tip', 'fund', 'pay', 'activity']],
   ['/notes', 'People', UsersRound, ['notes', 'note']],
   ['/nearby', 'Nearby', Radio, ['nearby', 'pair', 'phone', 'pools']],
-  ['/ordinals', 'Ordinals', Gem, ['ordinals']],
+  ['/ordinals', 'Ordinals', Gem, ['ordinals', 'market']],
   ['/more', 'More', Menu, ['more', 'sessions', 'share', 'burn', 'backup', 'settings', 'burners', 'claim', 'connect']],
 ];
 
@@ -168,6 +170,8 @@ function Shell() {
   const privacy = useStore((s) => s.settings.privacy);
   const hasPin = useStore((s) => s.hasPin);
   const online = useStore((s) => s.online);
+  const local = useStore((s) => s.settings.localOnly);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
   const unread = useStore((s) => unreadOf(s.activeId));
   const visible = useStore((s) => s.nearby.on);
   const [palette, setPalette] = useState(false);
@@ -184,7 +188,7 @@ function Shell() {
       const el = e.target as HTMLElement | null;
       if (e.metaKey || e.ctrlKey || e.altKey || el?.closest('input, textarea, select, [contenteditable], [role="dialog"]')) return;
       const k = e.key.toLowerCase();
-      const map: Record<string, string> = { s: '/send', r: '/receive', t: '/tip', f: '/fund', o: '/ordinals', a: '/activity', n: '/notes', b: '/burners', w: '/nearby' };
+      const map: Record<string, string> = { s: '/send', r: '/receive', t: '/tip', f: '/fund', o: '/ordinals', m: '/market', a: '/activity', n: '/notes', b: '/burners', w: '/nearby' };
       if (map[k]) return go(map[k]);
       if (k === '/') return e.preventDefault(), setPalette(true);
       if (k === '?') return setHelp(true);
@@ -238,7 +242,11 @@ function Shell() {
   else if (first === 'swap' && second === 't' && third) page = <OpenAnswer key={third} payload={third} />;
   else if (first === 'swap' && second) page = <SwapPage key={second} id={second} />;
   else if (first === 'swap') page = <Swaps />;
-  else if (first === 'more') page = <More onPalette={openPalette} />;
+  else if (first === 'market' && second && /^\d{1,15}$/.test(second)) page = <ListingPage key={second} id={Number(second)} />;
+  else if (first === 'market') {
+    page = <Market />;
+    narrow = false;
+  } else if (first === 'more') page = <More onPalette={openPalette} />;
   else if (first === 'sessions') page = <Sessions />;
   else if (first === 'share') page = <Share />;
   else if (first === 'claim' && second) page = <Claim payload={second} />;
@@ -257,7 +265,7 @@ function Shell() {
           <ChevronDown size={16} />
         </button>
         <span className="grow" />
-        {!online && <span className="chip">Offline</span>}
+        {local ? <button className="chip cool" onClick={() => setPrivacyOpen(true)}><ShieldCheck size={13} /> Local only</button> : !online && <span className="chip">Offline</span>}
         <button className="iconbtn" aria-pressed={privacy} aria-label={privacy ? 'Turn privacy mode off' : 'Turn privacy mode on'} onClick={() => updateSettings({ privacy: !privacy })}>
           {privacy ? <EyeOff size={20} /> : <Eye size={20} />}
         </button>
@@ -280,6 +288,7 @@ function Shell() {
 
       {palette && <Palette onClose={() => setPalette(false)} />}
       {switcher && <BurnerSwitcher onClose={() => setSwitcher(false)} />}
+      {privacyOpen && <PrivacySheet onClose={() => setPrivacyOpen(false)} />}
       {ask && <AskSheet ask={ask} />}
       {help && (
         <Sheet title="Keyboard shortcuts" onClose={() => setHelp(false)}>

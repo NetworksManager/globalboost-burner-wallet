@@ -1,20 +1,22 @@
 /** Activity: a live feed of everything this burner did, on both chains, with privacy mode. */
 import { useMemo, useState } from 'react';
-import { ExternalLink, KeyRound, MessageSquareLock, RefreshCw, Sparkles, Timer } from 'lucide-react';
+import { ExternalLink, KeyRound, MessageSquareLock, RefreshCw, Sparkles, Store, Timer } from 'lucide-react';
 import { providerFor } from '../../chain';
 import type { HistoryItem } from '../../chain/types';
 import { dateTime, formatCoin, inUnits, shortAddr, timeAgo } from '../../core/format';
 import { CHAINS } from '../../core/networks';
+import { SETTLEMENT, settlementOf } from '../../core/privacy';
 import { refresh } from '../../state/actions';
 import { useStore, type LocalEvent } from '../../state/store';
 import { InscriptionArt } from '../components/Media';
+import { SettlementChip } from '../components/Privacy';
 import { copyText, Empty, Segmented, Sheet, Spinner } from '../components/ui';
 import { useChain } from '../hooks';
 import { go, useRoute } from '../router';
 import { ActivityRow } from './Home';
 
 type Filter = 'all' | 'bsty' | 'btc' | 'ordinals';
-const LOCAL_ICON: Partial<Record<LocalEvent['kind'], typeof Sparkles>> = { created: Sparkles, imported: KeyRound, note: MessageSquareLock, session: Timer, backup: KeyRound, security: KeyRound, shared: Sparkles, claimed: Sparkles };
+const LOCAL_ICON: Partial<Record<LocalEvent['kind'], typeof Sparkles>> = { created: Sparkles, imported: KeyRound, note: MessageSquareLock, session: Timer, backup: KeyRound, security: KeyRound, shared: Sparkles, claimed: Sparkles, listed: Store, delisted: Store };
 
 export function Activity() {
   const route = useRoute();
@@ -25,6 +27,8 @@ export function Activity() {
   const activeId = useStore((s) => s.activeId);
   const privacy = useStore((s) => s.settings.privacy);
   const demo = useStore((s) => s.settings.demo);
+  const local = useStore((s) => s.settings.localOnly);
+  const held = useStore((s) => s.held);
   const openTx = route.query.get('tx');
 
   const rows = useMemo(() => {
@@ -42,6 +46,8 @@ export function Activity() {
   }, [bsty.history, btc.history, events, activeId, filter]);
 
   const selected = openTx ? [...bsty.history, ...btc.history].find((h) => h.txid === openTx) : null;
+  const trade = events.find((e) => e.txid && e.txid === openTx && (e.kind === 'bought' || e.kind === 'sold'))?.kind;
+  const at = selected ? settlementOf({ confirmed: selected.confirmed, held: held.some((h) => h.txid === selected.txid) }) : 'settled';
   const updated = Math.max(bsty.updatedAt, btc.updatedAt);
   const loading = bsty.loading || btc.loading;
 
@@ -54,7 +60,7 @@ export function Activity() {
         </span>
       </div>
       <div className="small faint row tight">
-        <span className="pending-dot" style={{ background: 'var(--ok)' }} /> Live{updated ? `, checked ${timeAgo(updated / 1000)}` : ''}
+        <span className="pending-dot" style={{ background: local ? 'var(--arc)' : 'var(--ok)' }} /> {local ? 'Local mode, not updating' : 'Live'}{updated ? `, checked ${timeAgo(updated / 1000)}` : ''}
       </div>
       <Segmented<Filter> label="Show" value={filter} onChange={setFilter} options={[['all', 'All'], ['bsty', 'BSTY'], ['btc', 'BTC'], ['ordinals', 'Ordinals']]} />
       <div className="card flush">
@@ -74,13 +80,13 @@ export function Activity() {
       </div>
 
       {selected && (
-        <Sheet title={selected.delta > 0 ? 'Received' : 'Sent'} onClose={() => go('/activity', true)}>
+        <Sheet title={trade === 'sold' ? 'Sold' : trade === 'bought' ? 'Bought' : selected.delta > 0 ? 'Received' : 'Sent'} onClose={() => go('/activity', true)}>
           <div className="summary">
             <div className="num">{privacy ? '••••' : `${selected.delta > 0 ? '+' : ''}${formatCoin(selected.delta)}`} {CHAINS[selected.chain].ticker}</div>
             <div className="small muted" style={{ marginTop: 8 }}>
-              {!selected.confirmed && <span className="pending-dot" />}
-              {selected.confirmed ? (selected.time ? dateTime(selected.time) : 'Confirmed') : 'Waiting for the next block'}
+              <SettlementChip at={at} /> <span style={{ marginLeft: 6 }}>{selected.confirmed && selected.time ? dateTime(selected.time) : ''}</span>
             </div>
+            <div className="small faint" style={{ marginTop: 6 }}>{SETTLEMENT[at].text}</div>
           </div>
           {selected.inscriptions.length > 0 && (
             <div className="row tight wrap" style={{ justifyContent: 'center', marginBottom: 16 }}>
@@ -100,7 +106,7 @@ export function Activity() {
             <dt>Transaction</dt>
             <dd><button className="linkbtn mono" onClick={() => void copyText(selected.txid, 'Transaction id copied')}>{selected.txid.slice(0, 10)}…{selected.txid.slice(-8)}</button></dd>
           </dl>
-          {!demo && (
+          {!demo && !local && at !== 'hand' && (
             <a className="btn block" style={{ marginTop: 16 }} href={providerFor(selected.chain).explorerTx(selected.txid)} target="_blank" rel="noreferrer noopener"><ExternalLink size={17} /> View in explorer</a>
           )}
         </Sheet>

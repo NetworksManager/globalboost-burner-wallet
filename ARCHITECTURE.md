@@ -2,7 +2,7 @@
 
 This document explains how GlobalBoost Burner became a tool for people who are near each other, which decisions were
 made and why, what runs where, and where the limits are. The user-facing description is in [README.md](README.md); what
-comes next is in [ROADMAP.md](ROADMAP.md). The networks beyond GlobalBoost and Bitcoin, and swaps between chains, have
+comes next is in [ROADMAP.md](ROADMAP.md). The market is in [docs/MARKET.md](docs/MARKET.md). The networks beyond GlobalBoost and Bitcoin, and swaps between chains, have
 a document of their own: [docs/UNIVERSAL.md](docs/UNIVERSAL.md).
 
 1. [The idea in one page](#1-the-idea-in-one-page)
@@ -184,7 +184,10 @@ People who give often can switch on **pour freely**: for an hour, up to 25 BSTY 
 after three seconds with an undo button instead of a sheet. It is an ordinary session with limits, checked by the same
 code as Burner Connect.
 
-### Without internet
+### Without internet, or without wanting any
+
+The same path is used in **local mode**, where the owner has switched every server off: signed payments pass from phone to
+phone and wait. The gate behind it is `src/chain/gate.ts`, described in [docs/PRIVACY.md](docs/PRIVACY.md#2-local-mode).
 
 ```
   giver                          receiver                    up to 3 neighbours
@@ -362,7 +365,7 @@ The Android app was read to confirm behaviour (relay rules, write handling). No 
 
 **Checked:**
 
-- 110 automated tests for what this document describes (267 in all, with the multi-chain layer). Among them: Bitchat's published wire-format vectors, the published Noise XX vectors, the official
+- 110 automated tests for what this document describes (308 in all, with the multi-chain layer and the market). Among them: Bitchat's published wire-format vectors, the published Noise XX vectors, the official
   NIP-44 vector, and pool signatures against an independently written BIP341 hash.
 - The whole wallet in a room of six over three hops: meeting, giving, asking, tabs that respect limits and presence,
   chained offline payments that settle later, a pool that fills, going dark. One test watches the balance the entire time

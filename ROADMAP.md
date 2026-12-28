@@ -29,8 +29,21 @@ Like Nearby, the multi-chain layer and swaps were tested against models only. Th
 | A swap on test networks, both roles | BSTY for a test token, an inscription for a test NFT, and one swap left to refund on purpose. |
 | The same with pocket money | On GlobalBoost and one EVM network first. |
 
+## 1c. One real sale
+
+The market was tested against the real explorer, with a stand-in for the node. [docs/MARKET.md](docs/MARKET.md) has the
+details, and [docs/PRIVACY.md, section 6](docs/PRIVACY.md#6-the-plan-in-order) has the plan for everything around it.
+
+| Test | Done when |
+|---|---|
+| A sale on regtest with GlobalBoost Core | Listed by one burner, bought by another, confirmed. |
+| The same on mainnet with a cheap inscription | ord-globalboost shows it at the buyer's address, same offset. |
+| Take down, cancel for good, and a purchase two people try at once | Each ends the way the app says. |
+
 ## 2. Before promoting it
 
+- **Ordpool without an access log.** The explorer's web server writes one, with internet addresses and the burner
+  addresses people ask about. Without it, "nobody keeps a log" would be true for the default server too.
 - **Fresh receive addresses.** Today a card shows your address, and with it your balance. Silent-payment style one-time
   addresses, or a handful of prepared ones per person, would let people pay you without learning what you hold. This is
   the largest privacy gain available.

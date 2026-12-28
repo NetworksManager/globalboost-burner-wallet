@@ -6,8 +6,10 @@
  */
 import { providerFor } from '../chain';
 import { demoFaucet, resetDemo } from '../chain/demo';
+import { resetDemoMarket } from '../chain/demo-market';
+import { LOCAL_MESSAGE } from '../chain/gate';
 import { HttpError } from '../chain/http';
-import type { HistoryItem } from '../chain/types';
+import type { HistoryItem, InscriptionCard } from '../chain/types';
 import { b64url, keyFromPassphrase, randomBytes, seal, text, unseal, wipe } from '../core/crypto';
 import { addressesFor, bytesToHex, generatePrivateKey, hexToBytes, parsePrivateKey, publicKey, taprootKeyOfAddress, taprootOutputKey, toWif, watchList } from '../core/keys';
 import { dataOfScript, MAX_PAYMENT_NOTE_BYTES, openLinkNote, openPaymentNote, outputKeyOfScript, readLinkNote, sealLinkNote, sealPaymentNote } from '../core/messaging';
@@ -19,17 +21,20 @@ import { buildClaimLink, buildNoteLink } from '../core/uri';
 import { makeBackup, readBackup, Vault, type BackupBurner, type BackupFile } from '../core/vault';
 import { formatCoin, withTicker } from '../core/format';
 import { decodePledge } from '../energy/pool';
-import { activeAccount, chainData, DEMO_BUILD, EMPTY_CHAIN, flushSave, getState, loadPersisted, logEvent, patchChain, personByKey, reachable, setState, toast, uid, type Account, type Note, type Pending, type Settings } from './store';
+import { activeAccount, chainData, DEMO_BUILD, EMPTY_CHAIN, flushSave, getState, loadPersisted, logEvent, patchChain, personByKey, quiet, reachable, setState, toast, uid, type Account, type Note, type Pending, type Settings } from './store';
 import { haptic } from '../ui/haptics';
 
 let vault: Vault;
+
+/** Real offers outlive a look at the demo or a change of server: they stay signed whatever this wallet shows. */
+const withoutDemo = () => getState().listings.filter((l) => l.server !== 'demo');
 
 /* ---------------- start-up ---------------- */
 
 export async function boot(): Promise<void> {
   loadPersisted();
   // Demo coins live in memory only, so nothing from an earlier visit can still be pending.
-  if (getState().settings.demo) setState({ pending: [], data: {}, held: [], exchanges: [], pools: [], pledges: [] });
+  if (getState().settings.demo) setState({ pending: [], data: {}, held: [], exchanges: [], pools: [], pledges: [], listings: withoutDemo() });
   vault = await Vault.open();
   const ids = new Set(await vault.ids());
   // A burner whose key is gone cannot be used: drop it from the list.
@@ -163,6 +168,7 @@ export async function burnBurner(accountId: string): Promise<void> {
       // Payments it already signed can still settle: they no longer need the key.
       held: s.held.map((h) => (h.accountId === accountId ? { ...h, accountId: null, role: 'carried' as const } : h)),
       pledges: s.pledges.map((p) => (p.accountId === accountId ? { ...p, accountId: null } : p)),
+      listings: s.listings.filter((l) => l.accountId !== accountId),
     };
   });
   flushSave();
@@ -203,7 +209,8 @@ export function updateSettings(patch: Partial<Settings>): void {
   if ((patch.demo !== undefined && patch.demo !== before.demo) || endpointsChanged) {
     // Different data source: forget what the old one said.
     resetDemo();
-    setState({ data: {}, pending: [], held: [], exchanges: [], pools: [], pledges: [] });
+    resetDemoMarket();
+    setState({ data: {}, pending: [], held: [], exchanges: [], pools: [], pledges: [], listings: withoutDemo(), marketOpen: false });
     void refresh(undefined, CHAIN_IDS, { force: true });
   }
 }
@@ -276,7 +283,7 @@ export interface RefreshOpts {
 /** Loads balances, coins, history, fees and inscriptions for a burner. Safe to call often. */
 export async function refresh(accountId?: string | null, chains: ChainId[] = CHAIN_IDS, opts: RefreshOpts = {}): Promise<void> {
   const account = getState().accounts.find((a) => a.id === (accountId ?? getState().activeId));
-  if (!account || getState().phase !== 'ready' || getState().pretendOffline) return;
+  if (!account || getState().phase !== 'ready' || quiet()) return;
   await Promise.all(chains.map((c) => refreshChain(account, c, opts)));
 }
 
@@ -290,7 +297,7 @@ function refreshChain(account: Account, chain: ChainId, opts: RefreshOpts): Prom
 }
 
 /** Makes sure a chain's coins were loaded recently before a transaction is built from them. */
-async function ensureFresh(accountId: string, chain: ChainId, maxAgeMs = 60_000): Promise<void> {
+export async function ensureFresh(accountId: string, chain: ChainId, maxAgeMs = 60_000): Promise<void> {
   const d = chainData(getState(), accountId, chain);
   // Without a connection the last known coins are the best there is. Payments built on them say so.
   if (!reachable() && d.updatedAt > 0) return;
@@ -349,6 +356,10 @@ async function loadChain(account: Account, chain: ChainId, opts: RefreshOpts, ke
         /* keep the last known list */
       }
     }
+    // What a purchase is bringing in is ours already, even though the index only sees it once it is in a block.
+    const listed = new Set(inscriptions.map((i) => i.id));
+    const arriving = getState().pending.filter((p) => p.accountId === account.id && p.chain === chain && !confirmed.has(p.txid)).flatMap((p) => p.arriving ?? []).filter((c) => !listed.has(c.id));
+    if (arriving.length) inscriptions = [...arriving, ...inscriptions];
 
     // Balance and pending entries change in one step, so a payment is never counted twice or not at all in between.
     setState((s) => {
@@ -369,12 +380,19 @@ async function loadChain(account: Account, chain: ChainId, opts: RefreshOpts, ke
   }
 }
 
+/** Whether a transaction is a buyer completing one of this burner's offers. Before it is in a block, only the amount gives it away. */
+function isSale(accountId: string, h: HistoryItem): boolean {
+  return h.chain === 'bsty' && getState().listings.some((l) => l.accountId === accountId && l.payoutMine && l.state !== 'moved' && (l.server === 'demo') === getState().settings.demo && (h.confirmed ? h.inscriptions.some((i) => i.id === l.inscriptionId) : h.delta === l.price - l.postage));
+}
+
 function announceIncoming(account: Account, chain: ChainId, before: HistoryItem[], after: HistoryItem[], loadedBefore: boolean): void {
   if (!loadedBefore) return;
   const known = new Set(before.map((h) => h.txid));
   const ours = new Set(getState().pending.map((p) => p.txid));
   for (const h of after) {
     if (known.has(h.txid) || ours.has(h.txid) || h.delta <= 0) continue;
+    // Somebody took an offer of ours. The market tells that story itself (see market.ts).
+    if (isSale(account.id, h)) continue;
     const withOrdinal = h.inscriptions.length > 0;
     logEvent({ accountId: account.id, kind: withOrdinal ? 'ordinal-received' : 'received', chain, txid: h.txid, amount: h.delta, text: withOrdinal ? 'Inscription received' : 'Payment received' });
     if (account.id === getState().activeId) {
@@ -469,11 +487,15 @@ export interface SendMeta {
   accountId?: string;
   /** Shown in the activity log. */
   label?: string;
-  kind?: 'sent' | 'ordinal-sent' | 'swept' | 'shared';
+  kind?: 'sent' | 'ordinal-sent' | 'swept' | 'shared' | 'bought';
   /** Without a connection, keep the signed payment and send it when there is one, instead of failing. */
   holdIfOffline?: boolean;
   /** Exchange this payment belongs to. */
   exchange?: string;
+  /** Another way to the network than the chain's own server. */
+  broadcast?: (hex: string) => Promise<string>;
+  /** What a purchase brings in, for the gallery. */
+  arriving?: InscriptionCard[];
 }
 
 /** True when a request failed because nothing answered, rather than because the answer was no. */
@@ -487,9 +509,11 @@ export async function sendPlan(plan: TxPlan, meta: SendMeta = {}): Promise<strin
   const provider = providerFor(plan.chain);
   let txid = plan.txid;
   let held = false;
+  // Something that cannot wait in hand (an inscription, a sweep, a purchase) does not leave in local mode at all.
+  if (getState().settings.localOnly && !meta.holdIfOffline) throw new Error(`${LOCAL_MESSAGE} Turn it off to send this.`);
   try {
     if (!reachable() && meta.holdIfOffline) throw new HttpError('No connection.', 0);
-    txid = (await provider.broadcast(plan.hex)) || plan.txid;
+    txid = (await (meta.broadcast ?? provider.broadcast)(plan.hex)) || plan.txid;
   } catch (e) {
     if (!meta.holdIfOffline || !isUnreachable(e)) throw e;
     held = true;
@@ -497,14 +521,17 @@ export async function sendPlan(plan: TxPlan, meta: SendMeta = {}): Promise<strin
   const nowS = Math.floor(Date.now() / 1000);
   const recipients = plan.outputs.filter((o) => !o.mine && o.address).map((o) => o.address!);
   const moved = plan.outputs.filter((o) => !o.mine).flatMap((o) => o.inscriptions);
+  const own = plan.inputs.filter((i) => !i.foreign);
   const item: HistoryItem = {
     chain: plan.chain, txid, time: nowS, height: null, confirmed: false,
-    delta: -(plan.sent + plan.fee), fee: plan.fee, others: [...new Set(recipients)].slice(0, 4),
-    inscriptions: moved.map((id) => ({ id })), hasData: plan.outputs.some((o) => o.role === 'note'),
+    // What this burner's own coins lose: the same sum the explorer makes. A purchase brings in the seller's coin.
+    delta: plan.outputs.filter((o) => o.mine).reduce((n, o) => n + o.value, 0) - own.reduce((n, i) => n + i.value, 0),
+    fee: plan.fee, others: [...new Set(recipients)].slice(0, 4),
+    inscriptions: (plan.kind === 'purchase' ? plan.outputs.flatMap((o) => o.inscriptions) : moved).map((id) => ({ id, kind: meta.arriving?.find((c) => c.id === id)?.kind })), hasData: plan.outputs.some((o) => o.role === 'note'),
   };
   const pending: Pending = {
     accountId: account.id, chain: plan.chain, txid, time: nowS,
-    spent: plan.inputs.map((i) => `${i.txid}:${i.vout}`),
+    spent: own.map((i) => `${i.txid}:${i.vout}`),
     change: plan.outputs.flatMap((o, vout): Utxo[] =>
       o.mine && o.address
         ? [{ txid, vout, value: o.value, address: o.address, type: typeOfOwn(account, plan.chain, o.address), confirmed: false, height: null, inscriptions: o.inscriptions.map((id) => ({ id })), hold: o.inscriptions.length ? 'inscription' : o.role === 'inscription' ? 'unchecked' : undefined }]
@@ -512,9 +539,10 @@ export async function sendPlan(plan: TxPlan, meta: SendMeta = {}): Promise<strin
     ),
     item,
     ...(held ? { held } : {}),
+    ...(meta.arriving?.length ? { arriving: meta.arriving } : {}),
   };
   if (held) setState((s) => ({ held: [...s.held, { txid, hex: plan.hex, chain: plan.chain, role: 'mine', accountId: account.id, exchange: meta.exchange, addedAt: Date.now(), tries: 0, nextTry: 0 }] }));
-  const kind = meta.kind ?? (plan.kind === 'inscription' ? 'ordinal-sent' : plan.kind === 'sweep' ? 'swept' : 'sent');
+  const kind = meta.kind ?? (plan.kind === 'inscription' ? 'ordinal-sent' : plan.kind === 'sweep' ? 'swept' : plan.kind === 'purchase' ? 'bought' : 'sent');
   setState((s) => {
     const recents = [...recipients.map((address) => ({ chain: plan.chain, address, label: meta.label, lastUsed: Date.now() })), ...s.recents.filter((r) => !(r.chain === plan.chain && recipients.includes(r.address)))].slice(0, 30);
     // Spending a pledged coin voids the pledge.
@@ -523,7 +551,7 @@ export async function sendPlan(plan: TxPlan, meta: SendMeta = {}): Promise<strin
       const d = p.accountId === account.id ? decodePledge(b64url.dec(p.wire)) : null;
       return !d || !gone.has(`${d.txid}:${d.vout}`);
     });
-    return { pledges, pending: [pending, ...s.pending], recents: kind === 'swept' || kind === 'shared' ? s.recents : recents };
+    return { pledges, pending: [pending, ...s.pending], recents: kind === 'swept' || kind === 'shared' || kind === 'bought' || plan.kind === 'split' ? s.recents : recents };
   });
   logEvent({
     accountId: account.id, kind, chain: plan.chain, txid, amount: plan.sent,
@@ -541,7 +569,7 @@ export async function sendPlan(plan: TxPlan, meta: SendMeta = {}): Promise<strin
   patchChain(account.id, plan.chain, {
     utxos: applyPending(account.id, plan.chain, d.utxos),
     history: mergeHistory(account.id, plan.chain, d.history.filter((h) => h.txid !== txid)),
-    inscriptions: gone.size ? d.inscriptions.filter((i) => !gone.has(i.id)) : d.inscriptions,
+    inscriptions: [...(meta.arriving ?? []), ...(gone.size ? d.inscriptions.filter((i) => !gone.has(i.id)) : d.inscriptions)],
   });
   // Re-read the gallery from the server on the next refresh.
   lastInscriptions.delete(`${account.id}:${plan.chain}`);

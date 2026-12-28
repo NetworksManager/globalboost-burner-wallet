@@ -2,10 +2,11 @@
 import { useMemo } from 'react';
 import { computeHeat, type Heat } from '../core/heat';
 import { addressesFor, hexToBytes, type KeyAddresses } from '../core/keys';
+import { privacyStatus, type PrivacyStatus } from '../core/privacy';
 import { CHAIN_IDS, type ChainId } from '../core/networks';
 import { totalsOf, type Totals } from '../state/actions';
 import { exposureOf, useMulti } from '../state/multi';
-import { activeAccount, chainData, useStore, type Account, type ChainData } from '../state/store';
+import { activeAccount, chainData, isOnBoard, useStore, type Account, type ChainData } from '../state/store';
 
 export function useAccount(): Account | null {
   return useStore(activeAccount);
@@ -35,6 +36,7 @@ export function useHeat(accountId?: string): Heat {
   const events = useStore((s) => s.events);
   const safe = useStore((s) => s.settings.safeLine);
   // The other networks warm a burner the same way: every send and swap step, and any balance over its own safe line.
+  const offers = useStore((s) => s.listings.filter((l) => isOnBoard(s, l, id)).length);
   const used = useMulti((s) => (id ? s.used[id] : undefined));
   const elsewhere = useMulti((s) => exposureOf(s, id));
   return useMemo(() => {
@@ -47,7 +49,23 @@ export function useHeat(accountId?: string): Heat {
       const total = d.balances.reduce((n, b) => n + b.confirmed + b.pending, 0);
       exposure = Math.max(exposure, safe[c] > 0 ? total / safe[c] : 0);
     }
-    for (const e of events) if (e.accountId === id && (e.kind === 'sent' || e.kind === 'ordinal-sent' || e.kind === 'session' || e.kind === 'note')) times.push(e.time);
-    return computeHeat({ eventTimes: times, exposure });
-  }, [data, events, safe, id, used, elsewhere]);
+    for (const e of events) if (e.accountId === id && (e.kind === 'sent' || e.kind === 'ordinal-sent' || e.kind === 'session' || e.kind === 'note' || e.kind === 'listed')) times.push(e.time);
+    return computeHeat({ eventTimes: times, exposure, offers });
+  }, [data, events, safe, id, used, elsewhere, offers]);
+}
+
+/** Who can see what at this moment. */
+export function usePrivacy(): PrivacyStatus {
+  const s = useStore((x) => x);
+  return useMemo(() => {
+    const mine = s.held.filter((h) => h.role !== 'carried').length;
+    return privacyStatus({
+      localOnly: s.settings.localOnly, online: s.online && !s.pretendOffline, visible: s.nearby.on,
+      met: new Set(Object.values(s.nearby.people).flatMap((p) => p.key ?? [])).size,
+      held: mine, waiting: s.pending.filter((p) => p.accountId === s.activeId && !p.held).length,
+      history: !!(s.activeId && (s.data[s.activeId]?.bsty?.history.length || s.data[s.activeId]?.btc?.history.length)),
+      offers: s.listings.filter((l) => isOnBoard(s, l)).length,
+      far: s.settings.nearby.far, demo: s.settings.demo,
+    });
+  }, [s.settings, s.online, s.pretendOffline, s.nearby, s.held, s.pending, s.listings, s.data, s.activeId]);
 }

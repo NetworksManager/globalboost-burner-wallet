@@ -7,9 +7,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Code, FileQuestion, FileText, Film, Music, Shapes } from 'lucide-react';
 import { providerFor } from '../../chain';
+import { gatedFetch, gatedUrl } from '../../chain/gate';
 import type { InscriptionCard } from '../../chain/types';
+import { formatCoin } from '../../core/format';
 import type { InscriptionKind } from '../../core/inscriptions';
-import { useStore } from '../../state/store';
+import { isOnBoard, useStore } from '../../state/store';
 
 const textCache = new Map<string, string>();
 
@@ -29,7 +31,7 @@ async function loadText(url: string, max: number): Promise<string> {
     }
   }
   try {
-    const res = await fetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+    const res = await gatedFetch(url, { credentials: 'omit', referrerPolicy: 'no-referrer' });
     if (!res.ok) throw new Error('unavailable');
     const body = (await res.text()).slice(0, 200_000);
     textCache.set(url, body);
@@ -53,16 +55,24 @@ function useVisible<T extends Element>(): [React.RefObject<T | null>, boolean] {
   return [ref, seen];
 }
 
+/** Pictures and pages come from a server too. In local mode only what is already on the device is shown. */
+function useContentUrl(card: Pick<InscriptionCard, 'chain' | 'id'>): { url: string; away: boolean } {
+  useStore((s) => s.settings.localOnly);
+  const url = gatedUrl(providerFor(card.chain).contentUrl(card.id));
+  return { url: url ?? '', away: url === null };
+}
+
 const KIND_ICON: Record<InscriptionKind, typeof FileText> = { image: Shapes, svg: Shapes, html: Code, text: FileText, json: Code, audio: Music, video: Film, model: Shapes, pdf: FileText, other: FileQuestion };
 export const KIND_LABEL: Record<InscriptionKind, string> = { image: 'Image', svg: 'SVG', html: 'HTML', text: 'Text', json: 'JSON', audio: 'Audio', video: 'Video', model: '3D model', pdf: 'PDF', other: 'File' };
 
-function Tile({ kind }: { kind: InscriptionKind }) {
+function Tile({ kind, away }: { kind: InscriptionKind; away?: boolean }) {
   const Icon = KIND_ICON[kind];
   return (
     <div className="media-tile">
       <div>
         <Icon size={26} style={{ margin: '0 auto 6px' }} />
         {KIND_LABEL[kind]}
+        {away && <div className="tiny faint" style={{ marginTop: 4 }}>Not loaded in local mode</div>}
       </div>
     </div>
   );
@@ -74,14 +84,14 @@ export function InscriptionArt({ card }: { card: Pick<InscriptionCard, 'chain' |
   const [ref, seen] = useVisible<HTMLDivElement>();
   const [failed, setFailed] = useState(false);
   const [snippet, setSnippet] = useState<string | null>(null);
-  const url = providerFor(card.chain).contentUrl(card.id);
+  const { url, away } = useContentUrl(card);
   const isText = card.kind === 'text' || card.kind === 'json';
   useEffect(() => {
-    if (seen && isText) void loadText(url, 220).then(setSnippet);
+    if (seen && isText && url) void loadText(url, 220).then(setSnippet);
   }, [seen, isText, url]);
   return (
     <div ref={ref} className={privacy ? 'blurred' : undefined} style={{ width: '100%', height: '100%' }}>
-      {!seen ? null : (card.kind === 'image' || card.kind === 'svg') && !failed ? (
+      {!seen ? null : away ? <Tile kind={card.kind} away /> : (card.kind === 'image' || card.kind === 'svg') && !failed ? (
         <img className="media" src={url} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
       ) : isText && snippet ? (
         <div className="media-tile text">{snippet}</div>
@@ -95,13 +105,13 @@ export function InscriptionArt({ card }: { card: Pick<InscriptionCard, 'chain' |
 /** Full-size view on the inscription page. */
 export function InscriptionViewer({ card }: { card: InscriptionCard }) {
   const privacy = useStore((s) => s.settings.privacy);
-  const url = providerFor(card.chain).contentUrl(card.id);
+  const { url, away } = useContentUrl(card);
   const [body, setBody] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const isText = card.kind === 'text' || card.kind === 'json';
   useEffect(() => {
     setBody(null);
-    if (!isText) return;
+    if (!isText || !url) return;
     void loadText(url, 100_000).then((t) => {
       if (card.kind === 'json') {
         try {
@@ -116,6 +126,7 @@ export function InscriptionViewer({ card }: { card: InscriptionCard }) {
 
   let inner;
   if (privacy) inner = <div className="media-tile">Hidden in privacy mode</div>;
+  else if (away) inner = <Tile kind={card.kind} away />;
   else if ((card.kind === 'image' || card.kind === 'svg') && !failed) inner = <img className="media" src={url} alt={card.title ?? 'Inscription'} onError={() => setFailed(true)} />;
   else if (card.kind === 'html') inner = <iframe src={url} sandbox="allow-scripts" referrerPolicy="no-referrer" loading="lazy" title="Inscription content" />;
   else if (isText) inner = <pre>{body ?? 'Loading…'}</pre>;
@@ -130,12 +141,18 @@ export function ChainMark({ chain }: { chain: InscriptionCard['chain'] }) {
 }
 
 /** A gallery tile. GlobalBoost Ordinals get the red-to-blue frame and roundel; Bitcoin Ordinals get amber. */
-export function InscriptionThumb({ card, onOpen }: { card: InscriptionCard; onOpen: () => void }) {
+export function InscriptionThumb({ card, onOpen, price, tag }: { card: InscriptionCard; onOpen: () => void; /** On the market: what it costs. */ price?: number; tag?: string }) {
+  // One of ours with an open offer says so, wherever it is shown. One that was just bought is still on its way.
+  const offered = useStore((s) => (price === undefined ? s.listings.find((l) => l.inscriptionId === card.id && isOnBoard(s, l)) : undefined));
+  const arriving = useStore((s) => s.pending.some((p) => p.arriving?.some((a) => a.id === card.id)));
+  const badge = tag ?? (offered ? (offered.buying ? 'Being bought' : 'For sale') : arriving ? 'Arriving' : null);
+  const cost = price ?? offered?.price;
   return (
     <button type="button" className={`thumb ${card.chain}`} onClick={onOpen} aria-label={`${card.title ?? 'Inscription'} number ${card.number ?? 'unknown'}`}>
       <span className="corner">
         <ChainMark chain={card.chain} />
       </span>
+      {badge && <span className="tag">{badge}</span>}
       <div className="art">
         <InscriptionArt card={card} />
       </div>
@@ -143,7 +160,10 @@ export function InscriptionThumb({ card, onOpen }: { card: InscriptionCard; onOp
         <div className="small clip" style={{ fontWeight: 650 }}>
           {card.title ?? KIND_LABEL[card.kind]}
         </div>
-        <div className="tiny faint">#{card.number?.toLocaleString('en-US') ?? 'pending'}</div>
+        <div className="tiny faint row between">
+          <span>#{card.number?.toLocaleString('en-US') ?? 'pending'}</span>
+          {cost !== undefined && <b className="cost">{formatCoin(cost)} BSTY</b>}
+        </div>
       </div>
     </button>
   );

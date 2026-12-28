@@ -23,7 +23,7 @@ import { assemble, checkPledge, completes, coinFor, createPool, decodePledge, de
 import { readHandedTx } from '../energy/promise';
 import { MAX_TX_BYTES } from '../energy/protocol';
 import { haptic } from '../ui/haptics';
-import { addNote, burnBurner, createGiftBurner, createSession, endSession, feeRateFor, giftLink, isUnreachable, planPayment, reapplyHolds, refresh, requireActive, sendPlan, spendUnderSession, withKey } from './actions';
+import { addNote, burnBurner, createGiftBurner, createSession, endSession, feeRateFor, giftLink, isUnreachable, planPayment, reapplyHolds, refresh, requireActive, sendPlan, spendUnderSession, updateSettings, withKey } from './actions';
 import { followWallet, joinLink, nameOf, onEnergy, onMeet, reach, reachAll, refreshWarmth, sendChat, spark, startNearby, type From, type Route } from './nearby';
 import { chainData, flushSave, getState, logEvent, patchChain, reachable, setState, subscribe, toast, type Account, type Exchange, type HeldTx, type PledgeRecord, type PoolRecord } from './store';
 import * as btc from '@scure/btc-signer';
@@ -601,6 +601,17 @@ export async function joinDemoRoom(): Promise<void> {
   const r = openRoom((key) => addressOf(key));
   room = r;
   joinLink(r.link);
+}
+
+/**
+ * Local mode. On: no server hears from this wallet, whatever screen is open,
+ * and signed payments pass from phone to phone and wait. Off: what waited goes
+ * out and balances load. It stays as it was set, also after a restart.
+ */
+export function setLocalMode(on: boolean): void {
+  updateSettings({ localOnly: on });
+  flushSave();
+  if (!on) (void settleHeld(), void completePools(), void refresh());
 }
 
 /** Demo only: turns the made-up internet off and on. */

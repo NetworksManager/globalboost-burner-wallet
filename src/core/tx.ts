@@ -64,6 +64,10 @@ export interface PlanInput {
   address: string;
   type: AddrType;
   inscriptions: string[];
+  /** What the coin is for, where that is not obvious. */
+  note?: string;
+  /** Somebody else's coin, signed by them: the seller's side of a purchase (see market/purchase.ts). */
+  foreign?: boolean;
 }
 
 export interface PlanOutput {
@@ -76,12 +80,18 @@ export interface PlanOutput {
   inscriptions: string[];
   /** Hex of the bytes in a data output (an encrypted note). */
   data?: string;
+  /** What the output is for, where that is not obvious. */
+  note?: string;
 }
 
 export interface TxPlan<C extends UtxoChainId = ChainId> {
   chain: C;
-  /** 'lock': the first half of a swap. It pays into a hash-timelock (see swap/htlc-utxo.ts). */
-  kind: 'payment' | 'inscription' | 'sweep' | 'lock';
+  /**
+   * 'lock': the first half of a swap. It pays into a hash-timelock (see swap/htlc-utxo.ts).
+   * 'purchase': buys an inscription from a seller who has signed already (see market/purchase.ts).
+   * 'split': a payment to oneself that cuts a coin into pieces.
+   */
+  kind: 'payment' | 'inscription' | 'sweep' | 'lock' | 'purchase' | 'split';
   inputs: PlanInput[];
   outputs: PlanOutput[];
   fee: number;
@@ -340,6 +350,39 @@ export async function buildPayment<C extends UtxoChainId = ChainId>(p: PaymentRe
     throw new TxError(`Not enough ${ticker}. This burner can spend ${formatCoin(total)} ${ticker}, and the network fee comes out of that.${why}`, 'funds');
   }
   throw new TxError(`Not enough ${ticker} to cover the amount and the network fee. Try a smaller amount or send the maximum.`, 'funds');
+}
+
+/* ---------------- cutting a coin into pieces ---------------- */
+
+export interface SelfSplitRequest<C extends UtxoChainId = ChainId> {
+  chain: C;
+  key: KeyPair;
+  utxos: Utxo[];
+  /** An address of this burner. */
+  to: string;
+  /** Size of each piece. What is left comes back as change. */
+  values: number[];
+  feeRate: number;
+  getRawTx: RawTxFetcher;
+}
+
+/** Pays this burner itself in several pieces, from money coins only. */
+export async function buildSelfSplit<C extends UtxoChainId = ChainId>(p: SelfSplitRequest<C>): Promise<TxPlan<C>> {
+  checkRate(p.feeRate, p.chain);
+  const dest = requireAddress(p.to, p.chain);
+  if (!ownAddresses(p.key.pub, p.chain).has(p.to)) throw new TxError('That address is not one of this burner.', 'address');
+  if (!p.values.length || p.values.some((v) => !Number.isSafeInteger(v) || v < dustLimit(dest.type, p.chain))) throw new TxError('Those pieces are too small.', 'amount');
+  const fixed: DraftOutput[] = p.values.map((value) => ({ address: p.to, value, role: 'recipient' }));
+  const change = defaultAddress(p.key.pub, p.chain).address;
+  const coins = moneyCoins(p.utxos);
+  for (let n = 1; n <= coins.length; n++) {
+    const inputs = coins.slice(0, n);
+    if (sum(inputs) < sum(fixed)) continue;
+    const raw = await loadRaw(inputs, p.getRawTx);
+    const done = settle(p.chain, p.key, inputs, fixed, change, p.feeRate, raw);
+    if (done) return toPlan(p.chain, 'split', p.key, inputs, done.outputs, done.tx, p.feeRate, []);
+  }
+  throw new TxError(`Not enough ${CHAINS[p.chain].ticker} for that and the network fee.`, 'funds');
 }
 
 /* ---------------- sending one inscription ---------------- */

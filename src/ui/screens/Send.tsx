@@ -105,6 +105,7 @@ export function Send() {
         <TxPreview
           plan={plan}
           spendableBefore={totals.spendable}
+          holdable
           noteText={canNote && note.trim() ? note.trim() : undefined}
           onSend={() => sendPlan(plan, { label: toCold ? 'Moved to cold wallet' : memo || undefined, kind: toCold ? 'swept' : 'sent', holdIfOffline: true })}
           onClose={(sent) => (setPlan(null), sent && go('/', true))}

@@ -22,6 +22,7 @@
  * the burner's key can open mail that relays kept. The interface says "sealed",
  * and burning a burner is the remedy.
  */
+import { gatedSocket } from '../chain/gate';
 import { chacha20 } from '@noble/ciphers/chacha.js';
 import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { expand, extract } from '@noble/hashes/hkdf.js';
@@ -201,7 +202,7 @@ export class RelayClient {
     if (this.closed) return;
     let ws: WebSocket;
     try {
-      ws = new WebSocket(url);
+      ws = gatedSocket(url);
     } catch {
       return;
     }

@@ -24,6 +24,7 @@ import { Burners } from './ui/screens/Burners';
 import { Fund } from './ui/screens/Fund';
 import { Home } from './ui/screens/Home';
 import { ListingPage, Market } from './ui/screens/Market';
+import { Mint } from './ui/screens/Mint';
 import { More } from './ui/screens/More';
 import { Nearby } from './ui/screens/Nearby';
 import { InscriptionPage, Ordinals } from './ui/screens/Ordinals';
@@ -160,7 +161,7 @@ const TABS: [string, string, typeof Flame, string[]][] = [
   ['/', 'Burner', Flame, ['', 'send', 'receive', 'tip', 'fund', 'pay', 'activity']],
   ['/notes', 'People', UsersRound, ['notes', 'note']],
   ['/nearby', 'Nearby', Radio, ['nearby', 'pair', 'phone', 'pools']],
-  ['/ordinals', 'Ordinals', Gem, ['ordinals', 'market']],
+  ['/ordinals', 'Ordinals', Gem, ['ordinals', 'market', 'mint']],
   ['/more', 'More', Menu, ['more', 'sessions', 'share', 'burn', 'backup', 'settings', 'burners', 'claim', 'connect']],
 ];
 
@@ -188,7 +189,7 @@ function Shell() {
       const el = e.target as HTMLElement | null;
       if (e.metaKey || e.ctrlKey || e.altKey || el?.closest('input, textarea, select, [contenteditable], [role="dialog"]')) return;
       const k = e.key.toLowerCase();
-      const map: Record<string, string> = { s: '/send', r: '/receive', t: '/tip', f: '/fund', o: '/ordinals', m: '/market', a: '/activity', n: '/notes', b: '/burners', w: '/nearby' };
+      const map: Record<string, string> = { s: '/send', r: '/receive', t: '/tip', f: '/fund', o: '/ordinals', c: '/mint', m: '/market', a: '/activity', n: '/notes', b: '/burners', w: '/nearby' };
       if (map[k]) return go(map[k]);
       if (k === '/') return e.preventDefault(), setPalette(true);
       if (k === '?') return setHelp(true);
@@ -242,6 +243,7 @@ function Shell() {
   else if (first === 'swap' && second === 't' && third) page = <OpenAnswer key={third} payload={third} />;
   else if (first === 'swap' && second) page = <SwapPage key={second} id={second} />;
   else if (first === 'swap') page = <Swaps />;
+  else if (first === 'mint') page = <Mint key={account.id} />;
   else if (first === 'market' && second && /^\d{1,15}$/.test(second)) page = <ListingPage key={second} id={Number(second)} />;
   else if (first === 'market') {
     page = <Market />;

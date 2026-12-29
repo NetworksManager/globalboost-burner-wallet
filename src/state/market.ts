@@ -51,11 +51,14 @@ const explain = (e: unknown): never => {
 
 /* ---------------- selling ---------------- */
 
-/** Works out an offer from what this burner holds. Runs offline: nothing is asked and nothing is signed. */
-export function planOffer(inscription: string, price: number, payout: string): OfferDraft {
+/**
+ * Works out an offer from what this burner holds. Runs offline: nothing is asked and nothing is signed.
+ * `later`: for something made here a moment ago. The market only takes it once it is in a block (see mint.ts).
+ */
+export function planOffer(inscription: string, price: number, payout: string, later = false): OfferDraft {
   const account = requireActive();
   const coin = coinOf(account.id, inscription);
-  const draft = draftOffer(hexToBytes(account.pub), coin, price, payout);
+  const draft = draftOffer(hexToBytes(account.pub), coin && later ? { ...coin, confirmed: true } : coin, price, payout);
   // A signed offer holds until its coin moves. A second, dearer one would not replace it: buyers would use the cheap copy.
   const cheaper = openOffers(account.id).filter((l) => outpoint(l) === outpoint(draft.coin) && l.price < price).sort((a, b) => a.price - b.price)[0];
   if (cheaper) throw new CheaperOffer(cheaper);

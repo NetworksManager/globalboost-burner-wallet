@@ -2,7 +2,7 @@
 
 This document explains how GlobalBoost Burner became a tool for people who are near each other, which decisions were
 made and why, what runs where, and where the limits are. The user-facing description is in [README.md](README.md); what
-comes next is in [ROADMAP.md](ROADMAP.md). The market is in [docs/MARKET.md](docs/MARKET.md). The networks beyond GlobalBoost and Bitcoin, and swaps between chains, have
+comes next is in [ROADMAP.md](ROADMAP.md). The market is in [docs/MARKET.md](docs/MARKET.md), creating inscriptions in [docs/MINTING.md](docs/MINTING.md). The networks beyond GlobalBoost and Bitcoin, and swaps between chains, have
 a document of their own: [docs/UNIVERSAL.md](docs/UNIVERSAL.md).
 
 1. [The idea in one page](#1-the-idea-in-one-page)

@@ -3,7 +3,7 @@
  * (titles, traits and metadata) and history; Bitcoin Ordinals sit beside them.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronRight, ExternalLink, Search, Send as SendIcon, Store } from 'lucide-react';
+import { ChevronRight, ExternalLink, ImagePlus, Search, Send as SendIcon, Store } from 'lucide-react';
 import { providerFor } from '../../chain';
 import type { InscriptionCard, InscriptionDetail, InscriptionTransfer } from '../../chain/types';
 import { bytesLabel, dateTime, formatCoin, inUnits, shortAddr, shortId, timeAgo } from '../../core/format';
@@ -15,6 +15,7 @@ import { planInscriptionSend, sendPlan } from '../../state/actions';
 import { isOnBoard, isOpenOffer, useStore, type Settings } from '../../state/store';
 import { AddressInput, ChainTabs, FeePicker, rateOf } from '../components/inputs';
 import { ChainMark, InscriptionThumb, InscriptionViewer, KIND_LABEL } from '../components/Media';
+import { MintNote, UnfinishedMints } from '../components/Mints';
 import { TxPreview } from '../components/TxPreview';
 import { OfferSheet, SellSheet } from '../components/SellSheet';
 import { Banner, copyText, Empty, PageHead, Sheet, Spinner } from '../components/ui';
@@ -88,11 +89,21 @@ export function Ordinals() {
       </div>
       <ChainTabs value={chain} onChange={(v) => go(v === 'btc' ? '/ordinals?c=btc' : '/ordinals', true)} />
       {chain === 'bsty' && (
-        <button className="way" onClick={() => go('/market')}>
-          <span className="ico ember"><Store size={22} /></span>
-          <span className="grow"><b>Market</b><span className="small muted">{offers ? `${offers} of yours for sale` : 'Sell one of these, or find another. Wallet to wallet, no fee.'}</span></span>
-          <ChevronRight size={18} className="faint" />
-        </button>
+        <>
+          <div className="ways">
+            <button className="way lead" onClick={() => go('/mint')}>
+              <span className="ico"><ImagePlus size={22} /></span>
+              <span className="grow"><b>Create an inscription</b><span className="small muted">Put a picture or a few words on the chain, for good.</span></span>
+              <ChevronRight size={18} className="faint" />
+            </button>
+            <button className="way" onClick={() => go('/market')}>
+              <span className="ico ember"><Store size={22} /></span>
+              <span className="grow"><b>Market</b><span className="small muted">{offers ? `${offers} of yours for sale` : 'Sell one of these, or find another. Wallet to wallet, no fee.'}</span></span>
+              <ChevronRight size={18} className="faint" />
+            </button>
+          </div>
+          <UnfinishedMints />
+        </>
       )}
       <div className="input-wrap">
         <input className="input" style={{ paddingLeft: 42, paddingRight: 14 }} placeholder={chain === 'bsty' ? 'Search title, trait, number or id' : 'Search number, type or id'} value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search inscriptions" />
@@ -113,7 +124,7 @@ export function Ordinals() {
             <div className="empty"><Spinner size={22} /></div>
           ) : data.inscriptions.length === 0 ? (
             <Empty title={`No ${c.ordinalsName} yet`}>
-              <p className="small">Send one to this burner's Taproot address and it appears here with its preview and details.</p>
+              <p className="small">{chain === 'bsty' ? "Create your first one, or have one sent to this burner's Taproot address." : "Send one to this burner's Taproot address and it appears here with its preview and details."}</p>
               <button className="btn sm" style={{ marginTop: 12 }} onClick={() => go(`/receive?c=${chain}`)}>Show my {c.name} address</button>
             </Empty>
           ) : (
@@ -149,6 +160,9 @@ export function InscriptionPage({ chain, id }: { chain: ChainId; id: string }) {
   const [offerOpen, setOfferOpen] = useState(false);
   const local = useStore((s) => s.settings.localOnly);
   const offer = useStore((s) => s.listings.find((l) => l.inscriptionId === id && isOpenOffer(s, l)));
+  const queued = useStore((s) => s.mints.some((m) => m.id === id && m.sell));
+  // Until a block has it, only this device knows it. The index is asked again then.
+  const fresh = useStore((s) => s.mints.some((m) => m.id === id));
   const provider = providerFor(chain);
   const c = CHAINS[chain];
   const coin = data.utxos.find((u) => u.inscriptions.some((i) => i.id === id));
@@ -163,7 +177,7 @@ export function InscriptionPage({ chain, id }: { chain: ChainId; id: string }) {
     return () => {
       live = false;
     };
-  }, [id, provider]);
+  }, [id, provider, fresh]);
 
   const view = detail ?? card;
   if (!view) {
@@ -189,6 +203,7 @@ export function InscriptionPage({ chain, id }: { chain: ChainId; id: string }) {
       </div>
       {detail?.description && <p className="muted">{detail.description}</p>}
 
+      {chain === 'bsty' && <MintNote id={id} />}
       {chain === 'bsty' && offer?.state === 'active' ? (
         <button className="way lead" onClick={() => setOfferOpen(true)}>
           <span className="ico"><Store size={22} /></span>
@@ -196,7 +211,7 @@ export function InscriptionPage({ chain, id }: { chain: ChainId; id: string }) {
           <ChevronRight size={18} className="faint" />
         </button>
       ) : chain === 'bsty' ? (
-        <button className="btn primary block" disabled={!coin} onClick={() => setSelling(true)}><Store size={18} /> Sell</button>
+        !queued && <button className="btn primary block" disabled={!coin} onClick={() => setSelling(true)}><Store size={18} /> Sell</button>
       ) : null}
       <div className="row wrap">
         <button className={`btn grow ${chain === 'bsty' ? '' : 'primary'}`} disabled={!coin} onClick={() => setSending(true)}><SendIcon size={18} /> Send</button>

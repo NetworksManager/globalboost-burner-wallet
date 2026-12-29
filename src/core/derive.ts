@@ -18,7 +18,9 @@
  *                      spend key. View key = Keccak-256(spend key) mod l.
  *
  * The labels are fixed strings, one per key ('evm', 'sol', ...). One 'evm' key
- * serves every EVM chain, so the address is the same on all of them.
+ * serves every EVM chain, so the address is the same on all of them. Creating
+ * an inscription takes two secp256k1 keys that are used once, with a label that
+ * names the coin that pays for it ('mint/<txid>:<vout>/open' and '.../back').
  *
  * Why not one key everywhere: derived keys cannot be linked to each other or to
  * the root by anyone who sees them, and a signing bug or a leak on one family
@@ -39,7 +41,9 @@ import { keccak_256 } from '@noble/hashes/sha3.js';
 import { utf8 } from '@scure/base';
 
 /** Keys derived from the root. The Bitcoin family is not here: it uses the root itself. */
-export type KeyLabel = 'evm' | 'tron' | 'sol' | 'near' | 'sui' | 'xlm' | 'xrp' | 'xmr';
+export type KeyLabel = 'evm' | 'tron' | 'sol' | 'near' | 'sui' | 'xlm' | 'xrp' | 'xmr' | MintLabel;
+/** One-time keys for creating one inscription, named after the coin that pays for it. See mint/mint.ts. */
+export type MintLabel = `mint/${string}`;
 
 const SALT = utf8.decode('GlobalBoost Burner/derive v1');
 const N = secp256k1.Point.Fn.ORDER;

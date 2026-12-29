@@ -23,6 +23,9 @@ Open one of your GlobalBoost Ordinals and tap **Sell**.
 | **Price** | One field. Paid to this burner, or to your cold wallet with one tap | Nothing |
 | **Review** | The whole offer: your coin in, your payment out | Holding the button signs it and puts it on the market |
 
+Something you created here a moment ago can be priced before its first block. The wallet then signs and lists the offer by
+itself when the block is there: see [MINTING.md](MINTING.md#6-create-then-sell).
+
 Everything before the hold runs on the device. No request is made until then, and the line above the button says that
 the next step goes online.
 
@@ -130,7 +133,10 @@ any other transaction.
   backend with its indexer and PostgreSQL. The node was a stand-in, and every signature it accepted was checked by
   Bitcoin Core's consensus library (libbitcoinkernel). The indexer found the inscription on output 1, offset 0, at the
   buyer's address.
+- In December 2026 also **with a real GlobalBoost Core 25.1.0** on a private test chain: one burner created and listed an
+  inscription through the wallet's screens, another bought it for 25 BSTY, and it arrived on output 1 at the same offset.
+  See [MINTING.md, section 9](MINTING.md#9-how-it-was-tested-and-what-was-not).
 
-**Not tested: a live GlobalBoost node, and mainnet.** Before telling people about it, list something small, buy it with a
+**Not tested: mainnet.** Before telling people about it, list something small, buy it with a
 second burner, and check on an independent ord index that it arrived. That is the first market item on the
 [roadmap](../ROADMAP.md).

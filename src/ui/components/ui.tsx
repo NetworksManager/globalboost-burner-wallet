@@ -156,6 +156,11 @@ export function Sheet({ title, onClose, children, wide }: { title: string; onClo
   );
 }
 
+/** Where somebody is in a flow of a few steps. */
+export function Steps({ at, names }: { at: number; names: string[] }) {
+  return <ol className="steps" aria-label={`Step ${at + 1} of ${names.length}`}>{names.map((s, i) => <li key={s} data-done={i < at || undefined} aria-current={i === at ? 'step' : undefined}>{s}</li>)}</ol>;
+}
+
 export function Toasts() {
   const toasts = useStore((s) => s.toasts);
   return (

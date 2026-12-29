@@ -1,6 +1,6 @@
 /** Command palette: every action and every burner, a few keystrokes away. */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, Eye, Flame, Gem, Gift, HandCoins, KeyRound, Layers, ListOrdered, Lock, Moon, Droplets, Plus, Radio, RefreshCw, Settings, ShieldCheck, Store, Timer, UsersRound, type LucideIcon } from 'lucide-react';
+import { ArrowDownLeft, ArrowUpRight, Eye, Flame, Gem, Gift, HandCoins, ImagePlus, KeyRound, Layers, ListOrdered, Lock, Moon, Droplets, Plus, Radio, RefreshCw, Settings, ShieldCheck, Store, Timer, UsersRound, type LucideIcon } from 'lucide-react';
 import { createBurner, lock, refresh, switchBurner, updateSettings } from '../../state/actions';
 import { setLocalMode } from '../../state/energy';
 import { getState, useStore } from '../../state/store';
@@ -22,6 +22,7 @@ export const SHORTCUTS: [string, string][] = [
   ['T', 'Tip'],
   ['F', 'Add funds'],
   ['O', 'Ordinals'],
+  ['C', 'Create an inscription'],
   ['M', 'Market'],
   ['A', 'Activity'],
   ['N', 'People'],
@@ -48,6 +49,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
       { id: 'tip', label: 'Tip BSTY', icon: HandCoins, keys: 'T', run: nav('/tip') },
       { id: 'fund', label: 'Add funds', hint: 'From your main wallet', icon: Plus, keys: 'F', run: nav('/fund') },
       { id: 'gb', label: 'GlobalBoost Ordinals', icon: Gem, keys: 'O', run: nav('/ordinals') },
+      { id: 'mint', label: 'Create an inscription', hint: 'Mint a picture or a few words', icon: ImagePlus, keys: 'C', run: nav('/mint') },
       { id: 'market', label: 'Market', hint: 'Buy and sell GlobalBoost Ordinals', icon: Store, keys: 'M', run: nav('/market') },
       { id: 'btcord', label: 'Bitcoin Ordinals', icon: Gem, run: nav('/ordinals?c=btc') },
       { id: 'activity', label: 'Activity', icon: ListOrdered, keys: 'A', run: nav('/activity') },

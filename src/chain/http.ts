@@ -110,7 +110,8 @@ export async function getText(url: string, opts: Opts = {}): Promise<string> {
 }
 
 export async function post(url: string, body: string, contentType: string): Promise<string> {
-  const res = await request(url, { method: 'POST', body, headers: { 'Content-Type': contentType }, timeout: 30_000 });
+  // A picture on its way to the chain is up to 760 kB of text. On a crowded network that takes its time.
+  const res = await request(url, { method: 'POST', body, headers: { 'Content-Type': contentType }, timeout: 30_000 + body.length / 8 });
   if (!res.ok) await fail(res);
   return res.text();
 }

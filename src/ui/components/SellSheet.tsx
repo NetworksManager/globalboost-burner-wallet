@@ -2,9 +2,13 @@
  * Selling an inscription, in three short steps: what, how much, and one hold.
  * Everything up to the hold happens on this device. The hold signs the offer
  * that is on screen and puts it on the market.
+ *
+ * Something created here a moment ago can be priced right away. The market only
+ * takes what is in a block, so the hold agrees to the offer, and the wallet
+ * signs and lists it by itself when the block is there (see state/mint.ts).
  */
 import { useMemo, useState } from 'react';
-import { ArrowDown, ArrowRight, Check, ExternalLink, Globe, Store, TriangleAlert } from 'lucide-react';
+import { ArrowDown, ArrowRight, Check, Clock, ExternalLink, Globe, Store, TriangleAlert } from 'lucide-react';
 import { marketFor } from '../../chain';
 import type { InscriptionCard } from '../../chain/types';
 import { formatCoin, inUnits, parseCoin, shortAddr, shortId } from '../../core/format';
@@ -13,6 +17,7 @@ import { whyNotSellable, type OfferDraft } from '../../core/market/offer';
 import type { TxPlan } from '../../core/tx';
 import { sendPlan } from '../../state/actions';
 import { checkUnsure, CheaperOffer, hideListing, listOffer, openOffers, planCancel, planOffer } from '../../state/market';
+import { sellWhenReady } from '../../state/mint';
 import { toast, useStore, type OwnListing } from '../../state/store';
 import { haptic } from '../haptics';
 import { useAddresses, useChain, useHeat } from '../hooks';
@@ -20,7 +25,7 @@ import { AddressInput } from './inputs';
 import { InscriptionArt, KIND_LABEL } from './Media';
 import { LocalMode } from './Privacy';
 import { TxPreview } from './TxPreview';
-import { Banner, CopyRow, HoldButton, Sheet, Spinner } from './ui';
+import { Banner, CopyRow, HoldButton, Sheet, Spinner, Steps } from './ui';
 
 /** An inscription in one line: picture, name, number. */
 export function InscriptionLine({ card, right }: { card: Pick<InscriptionCard, 'chain' | 'id' | 'kind' | 'title' | 'number'>; right?: React.ReactNode }) {
@@ -36,10 +41,6 @@ export function InscriptionLine({ card, right }: { card: Pick<InscriptionCard, '
   );
 }
 
-function Steps({ at }: { at: number }) {
-  return <ol className="steps" aria-label={`Step ${at + 1} of 3`}>{['What', 'Price', 'Review'].map((s, i) => <li key={s} data-done={i < at || undefined} aria-current={i === at ? 'step' : undefined}>{s}</li>)}</ol>;
-}
-
 export function SellSheet({ card, onClose }: { card: InscriptionCard; onClose: () => void }) {
   const [step, setStep] = useState(0);
   const [text, setText] = useState('');
@@ -50,6 +51,7 @@ export function SellSheet({ card, onClose }: { card: InscriptionCard; onClose: (
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<OwnListing | null>(null);
   const [moving, setMoving] = useState<TxPlan | null>(null);
+  const [queued, setQueued] = useState(false);
   const data = useChain('bsty');
   const mine = useAddresses('bsty');
   const cold = useStore((s) => s.settings.cold.bsty);
@@ -57,7 +59,10 @@ export function SellSheet({ card, onClose }: { card: InscriptionCard; onClose: (
   const demo = useStore((s) => s.settings.demo);
   const heat = useHeat();
   const coin = data.utxos.find((u) => u.inscriptions.some((i) => i.id === card.id));
-  const why = whyNotSellable(coin);
+  // Made here, and only waiting for its block: everything can be agreed to now.
+  const fresh = useStore((s) => s.mints.some((m) => m.id === card.id && m.stage === 'sent' && m.accountId === s.activeId));
+  const later = fresh && !!coin && !coin.confirmed && coin.type === 'tr';
+  const why = later ? null : whyNotSellable(coin);
   const others = useMemo(() => (coin?.inscriptions ?? []).filter((i) => i.id !== card.id).map((i) => data.inscriptions.find((c) => c.id === i.id) ?? { chain: 'bsty' as const, id: i.id, kind: 'other' as const, title: null, number: i.number ?? null }), [coin, card.id, data.inscriptions]);
   const price = parseCoin(text);
   const to = payout ?? mine?.tr ?? '';
@@ -66,7 +71,7 @@ export function SellSheet({ card, onClose }: { card: InscriptionCard; onClose: (
     setError(null);
     setCheaper(null);
     try {
-      setDraft(planOffer(card.id, price ?? 0, to));
+      setDraft(planOffer(card.id, price ?? 0, to, later));
       setStep(2);
     } catch (e) {
       if (e instanceof CheaperOffer) setCheaper(e.earlier);
@@ -76,6 +81,11 @@ export function SellSheet({ card, onClose }: { card: InscriptionCard; onClose: (
   };
   const list = async () => {
     if (!draft) return;
+    if (later) {
+      sellWhenReady(card.id, draft);
+      haptic('success');
+      return setQueued(true);
+    }
     setBusy(true);
     setError(null);
     try {
@@ -100,11 +110,12 @@ export function SellSheet({ card, onClose }: { card: InscriptionCard; onClose: (
   };
 
   if (moving) return <TxPreview plan={moving} title="Move it to a new coin" onSend={() => sendPlan(moving, { label: `Moved ${card.title ?? 'an inscription'}` })} onClose={(sent) => (setMoving(null), sent && onClose())} />;
+  if (queued && draft) return <Queued draft={draft} card={card} onClose={onClose} />;
   if (done) return <Listed listing={done} card={card} onClose={onClose} />;
 
   return (
     <Sheet title="Sell" onClose={() => !busy && onClose()}>
-      <Steps at={step} />
+      <Steps at={step} names={['What', 'Price', 'Review']} />
       {step === 0 && (
         <div className="stack">
           <div className="showpiece"><InscriptionArt card={card} /></div>
@@ -199,7 +210,7 @@ export function SellSheet({ card, onClose }: { card: InscriptionCard; onClose: (
           <p className="small muted" style={{ margin: 'var(--s-3) 2px' }}>That is the whole offer. Anybody can complete it, and only by paying exactly this, exactly there. The coin stays in your burner until somebody does.</p>
           {draft.warnings.map((w) => <div className="banner warn" key={w} style={{ marginBottom: 8 }}><TriangleAlert size={18} /><div>{w}</div></div>)}
           <Banner>
-            <b>Good to know.</b> Taking it down later hides the offer. Only moving the inscription cancels it for good.
+            <b>Good to know.</b> {later ? 'It was made a moment ago, and the market takes it once the next block has it. The wallet then signs this offer and lists it by itself, while it is open. Until then you can stop it.' : 'Taking it down later hides the offer. Only moving the inscription cancels it for good.'}
           </Banner>
           {(heat.level === 'hot' || heat.level === 'blazing') && <div style={{ marginTop: 8 }}><Banner kind="warn"><b>This burner is hot.</b> The offer shows its address to everybody, and with it everything it did. For a quieter sale, send the inscription to a fresh burner and sell it from there.</Banner></div>}
           <details className="more small">
@@ -217,11 +228,11 @@ export function SellSheet({ card, onClose }: { card: InscriptionCard; onClose: (
               <LocalMode compact />
             ) : (
               <>
-                <p className="goes small"><Globe size={15} /> {demo ? 'Would go online now. This is a demo, so it does not.' : 'This goes online. Your address, the price and the inscription become public.'}</p>
+                <p className="goes small">{later ? <Clock size={15} /> : <Globe size={15} />} {later ? 'Goes online with the next block. Your address, the price and the inscription become public then.' : demo ? 'Would go online now. This is a demo, so it does not.' : 'This goes online. Your address, the price and the inscription become public.'}</p>
                 <div className="row">
                   <button className="btn" disabled={busy} onClick={() => setStep(1)}>Back</button>
                   <div className="grow">
-                    {busy ? <button className="btn primary block" disabled><Spinner /> Listing</button> : <HoldButton onConfirm={() => void list()}><Store size={17} /> Hold to sign and list</HoldButton>}
+                    {busy ? <button className="btn primary block" disabled><Spinner /> Listing</button> : <HoldButton onConfirm={() => void list()}><Store size={17} /> {later ? 'Hold to list it' : 'Hold to sign and list'}</HoldButton>}
                   </div>
                 </div>
               </>
@@ -229,6 +240,22 @@ export function SellSheet({ card, onClose }: { card: InscriptionCard; onClose: (
           </div>
         </>
       )}
+    </Sheet>
+  );
+}
+
+function Queued({ draft, card, onClose }: { draft: OfferDraft; card: InscriptionCard; onClose: () => void }) {
+  return (
+    <Sheet title="Ready for the market" onClose={onClose}>
+      <div className="stack">
+        <div className="center">
+          <div className="tick-in" style={{ width: 64, height: 64, margin: '0 auto 12px', borderRadius: '50%', background: 'var(--ok-soft)', color: 'var(--ok)', display: 'grid', placeItems: 'center' }}><Clock size={32} strokeWidth={2.4} /></div>
+          <div className="h2">{card.title ?? 'Your inscription'} is next in line</div>
+          <p className="muted small" style={{ marginTop: 4 }}>It goes on the market for {formatCoin(draft.price)} BSTY by itself, as soon as the next block has it. Keep the wallet open, or come back later and it happens then.</p>
+        </div>
+        {draft.payoutMine && <Banner kind="warn"><b>Do not burn this burner before it is sold.</b> The money comes here.</Banner>}
+        <button className="btn primary block" onClick={onClose}>Done</button>
+      </div>
     </Sheet>
   );
 }

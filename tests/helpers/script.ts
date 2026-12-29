@@ -4,9 +4,10 @@
  * and legacy signature hashes, and just the opcodes a swap lock uses. If the
  * wallet builds a spend that this accepts, a second, independent reading of the
  * rules agrees with it. (The same spends were also run once through
- * bitcore-lib's full interpreter; see docs/UNIVERSAL.md.)
+ * bitcore-lib's full interpreter; see docs/UNIVERSAL.md.) The Taproot half does
+ * the same for inscriptions; see docs/MINTING.md.
  */
-import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { schnorr, secp256k1 } from '@noble/curves/secp256k1.js';
 import { ripemd160 } from '@noble/hashes/legacy.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { hex } from '@scure/base';
@@ -122,7 +123,7 @@ const scriptNum = (b: Uint8Array): number => {
   return b[b.length - 1] & 0x80 ? -n : n;
 };
 
-function run(script: Uint8Array, stack: Uint8Array[], ctx: { tx: RawTx; index: number; digest: (type: number) => Uint8Array; minimalIf: boolean }): void {
+function run(script: Uint8Array, stack: Uint8Array[], ctx: { tx: RawTx; index: number; digest: (type: number) => Uint8Array; minimalIf: boolean; /** Tapscript: Schnorr signatures over 32-byte keys, and pushes of any standard length. */ tap?: (sig: Uint8Array, pub: Uint8Array) => boolean }): void {
   const exec: boolean[] = [];
   const live = () => exec.every(Boolean);
   const pop = () => {
@@ -134,6 +135,14 @@ function run(script: Uint8Array, stack: Uint8Array[], ctx: { tx: RawTx; index: n
     const op = script[at++];
     if (op >= 1 && op <= 0x4b) {
       const data = script.slice(at, (at += op));
+      if (live()) stack.push(data);
+      continue;
+    }
+    if (ctx.tap && (op === 0x4c || op === 0x4d)) {
+      const n = op === 0x4c ? script[at] : script[at] | (script[at + 1] << 8);
+      at += op === 0x4c ? 1 : 2;
+      if (at + n > script.length) throw new Error('push runs past the end');
+      const data = script.slice(at, (at += n));
       if (live()) stack.push(data);
       continue;
     }
@@ -191,6 +200,12 @@ function run(script: Uint8Array, stack: Uint8Array[], ctx: { tx: RawTx; index: n
       case 0xac: {
         // CHECKSIG
         const [pub, sig] = [pop(), pop()];
+        if (ctx.tap) {
+          // BIP342: an empty signature is false, any other one must hold.
+          if (sig.length && !ctx.tap(sig, pub)) throw new Error('Schnorr signature does not hold');
+          stack.push(sig.length ? new Uint8Array([1]) : new Uint8Array());
+          break;
+        }
         const type = sig[sig.length - 1];
         const ok = sig.length > 0 && secp256k1.verify(sig.slice(0, -1), ctx.digest(type), pub, { prehash: false, format: 'der' });
         stack.push(ok ? new Uint8Array([1]) : new Uint8Array());
@@ -231,4 +246,62 @@ export function verifyScriptHashSpend(tx: RawTx, index: number, prevScript: Uint
   } else throw new Error('not a script-hash output');
   run(script, stack, { tx, index, digest, minimalIf });
   if (stack.length !== 1 || !truthy(stack[0])) throw new Error('script did not end true');
+}
+
+/* ---------------- Taproot (BIP340, 341 and 342) ---------------- */
+
+const tagged = (tag: string, ...parts: Uint8Array[]) => {
+  const t = sha256(new TextEncoder().encode(tag));
+  return sha256(cat(t, t, ...parts));
+};
+
+/** BIP341: the hash a Taproot signature commits to, for the signature types this wallet uses. */
+function sighashV1(tx: RawTx, index: number, prevouts: RawOutput[], type: number, leaf?: Uint8Array): Uint8Array {
+  const anyone = !!(type & 0x80);
+  const base = type & 3;
+  const i = tx.inputs[index];
+  return tagged(
+    'TapSighash',
+    new Uint8Array([0, type]), le(tx.version, 4), le(tx.locktime, 4),
+    ...(anyone ? [] : [sha256(cat(...tx.inputs.map(outpoint))), sha256(cat(...prevouts.map((p) => le(p.value, 8)))), sha256(cat(...prevouts.map((p) => cat(varint(p.script.length), p.script)))), sha256(cat(...tx.inputs.map((x) => le(x.sequence, 4))))]),
+    ...(base === 0 || base === 1 ? [sha256(cat(...tx.outputs.map(serOut)))] : []),
+    new Uint8Array([leaf ? 2 : 0]),
+    ...(anyone ? [outpoint(i), le(prevouts[index].value, 8), varint(prevouts[index].script.length), prevouts[index].script, le(i.sequence, 4)] : [le(index, 4)]),
+    ...(base === 3 ? [sha256(serOut(tx.outputs[index]))] : []),
+    ...(leaf ? [leaf, new Uint8Array([0]), le(0xffffffff, 4)] : []),
+  );
+}
+
+/** Checks that input `index` may spend a Taproot output, by its key or by a script. Throws with the reason when it may not. */
+export function verifyTaprootSpend(tx: RawTx, index: number, prevouts: RawOutput[]): 'key' | 'script' {
+  const { witness, scriptSig } = tx.inputs[index];
+  const key = prevouts[index].script.slice(2);
+  if (scriptSig.length) throw new Error('Taproot with a scriptSig');
+  const holds = (sig: Uint8Array, pub: Uint8Array, leaf?: Uint8Array) => {
+    if (sig.length !== 64 && !(sig.length === 65 && sig[64] !== 0)) return false;
+    return schnorr.verify(sig.slice(0, 64), sighashV1(tx, index, prevouts, sig[64] ?? 0, leaf), pub);
+  };
+  if (witness.length === 0) throw new Error('Taproot without a witness');
+  if (witness.length === 1) {
+    if (!holds(witness[0], key)) throw new Error('Taproot key signature does not hold');
+    return 'key';
+  }
+  const control = witness[witness.length - 1];
+  const script = witness[witness.length - 2];
+  if (control.length < 33 || (control.length - 33) % 32) throw new Error('bad control block');
+  const leaf = tagged('TapLeaf', new Uint8Array([control[0] & 0xfe]), varint(script.length), script);
+  let root = leaf;
+  for (let at = 33; at < control.length; at += 32) {
+    const other = control.slice(at, at + 32);
+    root = hex.encode(root) < hex.encode(other) ? tagged('TapBranch', root, other) : tagged('TapBranch', other, root);
+  }
+  const inner = control.slice(1, 33);
+  const tweak = secp256k1.Point.Fn.fromBytes(tagged('TapTweak', inner, root));
+  const out = secp256k1.Point.fromBytes(cat(new Uint8Array([2]), inner)).add(secp256k1.Point.BASE.multiply(tweak)).toBytes(true);
+  if (!eq(out.slice(1), key) || out[0] - 2 !== (control[0] & 1)) throw new Error('the script does not belong to this output');
+  if ((control[0] & 0xfe) !== 0xc0) throw new Error('unknown leaf version');
+  const stack = witness.slice(0, -2);
+  run(script, stack, { tx, index, digest: () => new Uint8Array(), minimalIf: true, tap: (sig, pub) => holds(sig, pub, leaf) });
+  if (stack.length !== 1 || !truthy(stack[0])) throw new Error('script did not end true');
+  return 'script';
 }

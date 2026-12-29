@@ -8,21 +8,28 @@ import * as btc from '@scure/btc-signer';
 import { hex } from '@scure/base';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
-import { kindOf, traitsOf } from '../core/inscriptions';
+import { decodeCbor } from '../core/cbor';
+import { b64 } from '../core/crypto';
+import { descriptionOf, kindOf, titleOf, traitsOf } from '../core/inscriptions';
 import type { WatchAddress } from '../core/keys';
+import { readEnvelopes, scriptOfWitness } from '../core/mint/envelope';
 import { CHAINS, type ChainId } from '../core/networks';
 import type { Utxo } from '../core/tx';
 import type { ChainProvider, HistoryItem, InscriptionCard, InscriptionDetail } from './types';
 
 interface DemoInscription {
   id: string;
-  number: number;
+  /** Null: made in the demo, and not in a block yet. The index does not list it until it is. */
+  number: number | null;
   contentType: string;
-  body: string;
+  /** Text, or the bytes of anything else. */
+  body: string | Uint8Array;
   title: string | null;
   metadata: Record<string, unknown> | null;
   genesisHeight: number;
   genesisTime: number;
+  /** Made by this burner, with these parents. */
+  made?: { fee: number; parents: string[]; metaprotocol: string | null };
 }
 
 interface DemoState {
@@ -168,6 +175,8 @@ const states = new Map<string, DemoState>();
 /** What was broadcast in the demo, and which transaction spent which coin. */
 const sent = new Map<string, { at: number; outputs: { address: string | null; scriptHex: string; value: number }[] }>();
 const spends = new Map<string, string>();
+/** Number of the next inscription somebody makes in the demo. */
+let nextNumber = 4303;
 /** Chains whose showcase data has been handed to a burner already. */
 const seeded = new Set<ChainId>();
 const wait = (ms = 220) => new Promise((r) => setTimeout(r, ms + Math.random() * 180));
@@ -283,8 +292,26 @@ export function demoProvider(chain: ChainId): ChainProvider {
         }
         before += i.value;
       }
+      // New ones: what the first transaction of a mint set aside, opened by the second. Read like an explorer reads it.
+      const made = new Map<string, DemoInscription>();
+      const fee = inputs.reduce((n, i) => n + i.value, 0) - outputs.reduce((n, o) => n + o.value, 0);
+      let start = 0;
+      for (let i = 0; i < tx.inputsLength && chain === 'bsty'; i++) {
+        const script = scriptOfWitness(tx.getInput(i).finalScriptWitness);
+        for (const e of script ? readEnvelopes(script) : []) {
+          const id = `${tx.id}i${made.size}`;
+          const metadata = e.metadata ? (decodeCbor(e.metadata) as Record<string, unknown>) : null;
+          const contentType = e.contentType ?? 'application/octet-stream';
+          const kind = kindOf(contentType);
+          const body = e.body ?? new Uint8Array();
+          made.set(id, { id, number: null, contentType, body: kind === 'text' || kind === 'json' || kind === 'html' || kind === 'svg' ? new TextDecoder().decode(body) : body, title: titleOf(metadata), metadata, genesisHeight: 862_700, genesisTime: now(), made: { fee, parents: e.parents ?? [], metaprotocol: e.metaprotocol ?? null } });
+          let pos = start;
+          outputs.find((o) => (pos < o.value ? true : ((pos -= o.value), false)))?.inscriptions.push({ id, offset: pos, kind });
+        }
+        start += inputs[i]?.value ?? 0;
+      }
 
-      const objects = new Map([...spentBy.keys()].flatMap((s) => [...s.inscriptions]));
+      const objects = new Map([...[...spentBy.keys()].flatMap((s) => [...s.inscriptions]), ...made]);
       const received = new Map<DemoState, { value: number; inscriptions: Utxo['inscriptions'] }>();
       outputs.forEach((o, vout) => {
         if (!o.address) return;
@@ -301,7 +328,6 @@ export function demoProvider(chain: ChainId): ChainProvider {
         received.set(to, { value: r.value + o.value, inscriptions: [...r.inscriptions, ...o.inscriptions] });
       });
 
-      const fee = inputs.reduce((n, i) => n + i.value, 0) - outputs.reduce((n, o) => n + o.value, 0);
       const payers = [...spentBy.values()].flat().map((u) => u.address);
       for (const s of new Set([...spentBy.keys(), ...received.keys()])) {
         const spent = spentBy.get(s) ?? [];
@@ -321,6 +347,7 @@ export function demoProvider(chain: ChainId): ChainProvider {
           if (h) { h.confirmed = true; h.height = 862_700; }
         }, DEMO_BLOCK_MS);
       }
+      if (made.size) setTimeout(() => { for (const i of made.values()) i.number = nextNumber++; }, DEMO_BLOCK_MS);
       return tx.id;
     },
 
@@ -329,6 +356,7 @@ export function demoProvider(chain: ChainId): ChainProvider {
       const s = state(watch);
       const q = search?.trim().toLowerCase();
       return [...s.inscriptions.values()]
+        .filter((i) => i.number !== null)
         .filter((i) => !q || JSON.stringify([i.title, i.metadata, i.contentType]).toLowerCase().includes(q))
         .map((i) => toCard(s, i))
         .sort((a, b) => (b.number ?? 0) - (a.number ?? 0));
@@ -336,16 +364,16 @@ export function demoProvider(chain: ChainId): ChainProvider {
     async getInscription(id): Promise<InscriptionDetail> {
       await wait();
       const hit = findInscription(id);
-      if (!hit) throw new Error('Inscription not found.');
+      if (!hit || hit.i.number === null) throw new Error('Inscription not found.');
       const { s, i } = hit;
       const m = i.metadata;
       return {
         ...toCard(s, i),
-        genesisTxid: id.slice(0, 64), genesisFee: chain === 'bsty' ? 1830 : 4210, metadata: m, traits: traitsOf(m),
-        description: (m?.description as string) ?? null, collection: (m?.collection as string) ?? null,
+        genesisTxid: id.slice(0, 64), genesisFee: i.made?.fee ?? (chain === 'bsty' ? 1830 : 4210), metadata: m, traits: traitsOf(m),
+        description: descriptionOf(m), collection: (m?.collection as string) ?? null,
         categories: chain === 'bsty' && m?.collection ? ['Art'] : [], tags: (m?.tags as string[]) ?? [], places: [],
-        metaprotocol: null, charms: [], unitNumber: String(1_203_400_000_000 + i.number * 977), rarity: 'common',
-        transferCount: 2, parents: [], children: [], delegate: null, ordNumber: null,
+        metaprotocol: i.made?.metaprotocol ?? null, charms: [], unitNumber: String(1_203_400_000_000 + (i.number ?? 0) * 977), rarity: 'common',
+        transferCount: i.made ? 0 : 2, parents: i.made?.parents ?? [], children: [], delegate: null, ordNumber: null,
       };
     },
     async getTransfers(id) {
@@ -354,6 +382,7 @@ export function demoProvider(chain: ChainId): ChainProvider {
       const hit = findInscription(id);
       if (!hit) return [];
       const u = hit.s.utxos.find((x) => x.inscriptions.some((y) => y.id === id));
+      if (hit.i.made) return hit.i.number === null ? [] : [{ kind: 'genesis', txid: id.slice(0, 64), height: hit.i.genesisHeight, time: hit.i.genesisTime, address: u?.address ?? null, value: 10_000 }];
       return [
         { kind: 'genesis', txid: id.slice(0, 64), height: hit.i.genesisHeight, time: hit.i.genesisTime, address: otherAddress(chain, 'minter-' + id), value: 10_000 },
         { kind: 'transfer', txid: u?.txid ?? fakeTxid('t-' + id), height: hit.i.genesisHeight + 420, time: hit.i.genesisTime + 3 * 86400, address: u?.address ?? null, value: u?.value ?? 10_000 },
@@ -362,7 +391,8 @@ export function demoProvider(chain: ChainId): ChainProvider {
     contentUrl(id) {
       const hit = findInscription(id);
       if (!hit) return 'data:text/plain,missing';
-      return `data:${hit.i.contentType.split(';')[0]};charset=utf-8,${encodeURIComponent(hit.i.body)}`;
+      const type = hit.i.contentType.split(';')[0];
+      return typeof hit.i.body === 'string' ? `data:${type};charset=utf-8,${encodeURIComponent(hit.i.body)}` : `data:${type};base64,${b64.enc(hit.i.body)}`;
     },
     explorerTx: (txid) => `#demo-tx-${txid}`,
     explorerAddress: (a) => `#demo-address-${a}`,
@@ -429,4 +459,5 @@ export function resetDemo(): void {
   seeded.clear();
   sent.clear();
   spends.clear();
+  nextNumber = 4303;
 }

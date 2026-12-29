@@ -2,7 +2,8 @@
  * Showing inscription content safely. Inscriptions are untrusted: images and
  * SVG are only ever used as <img> (no scripts run there), HTML only inside a
  * sandboxed iframe without same-origin access, and text is fetched and shown
- * as plain text.
+ * as plain text. The Create screen shows a draft with the same two pieces, so
+ * what somebody sees there is what they will see in the gallery.
  */
 import { useEffect, useRef, useState } from 'react';
 import { Code, FileQuestion, FileText, Film, Music, Shapes } from 'lucide-react';
@@ -11,6 +12,7 @@ import { gatedFetch, gatedUrl } from '../../chain/gate';
 import type { InscriptionCard } from '../../chain/types';
 import { formatCoin } from '../../core/format';
 import type { InscriptionKind } from '../../core/inscriptions';
+import { ownContent } from '../../state/mintbox';
 import { isOnBoard, useStore } from '../../state/store';
 
 const textCache = new Map<string, string>();
@@ -24,7 +26,6 @@ async function loadText(url: string, max: number): Promise<string> {
       const comma = url.indexOf(',');
       const body = url.slice(comma + 1);
       const decoded = /;base64/i.test(url.slice(0, comma)) ? atob(body) : decodeURIComponent(body);
-      textCache.set(url, decoded);
       return decoded.slice(0, max);
     } catch {
       return '';
@@ -56,9 +57,12 @@ function useVisible<T extends Element>(): [React.RefObject<T | null>, boolean] {
 }
 
 /** Pictures and pages come from a server too. In local mode only what is already on the device is shown. */
-function useContentUrl(card: Pick<InscriptionCard, 'chain' | 'id'>): { url: string; away: boolean } {
-  useStore((s) => s.settings.localOnly);
-  const url = gatedUrl(providerFor(card.chain).contentUrl(card.id));
+function useContentUrl(card: Pick<InscriptionCard, 'chain' | 'id' | 'kind'>): { url: string; away: boolean } {
+  const local = useStore((s) => s.settings.localOnly);
+  useStore((s) => s.mints);
+  // Made here a moment ago: no server has to be asked. A page may load things by itself, so in local mode it stays shut.
+  const own = card.kind === 'html' && local ? null : ownContent(card.id);
+  const url = own ?? gatedUrl(providerFor(card.chain).contentUrl(card.id));
   return { url: url ?? '', away: url === null };
 }
 
@@ -81,22 +85,26 @@ function Tile({ kind, away }: { kind: InscriptionKind; away?: boolean }) {
 /** Small, static preview for grids and lists. Never runs inscription code. */
 export function InscriptionArt({ card }: { card: Pick<InscriptionCard, 'chain' | 'id' | 'kind'> }) {
   const privacy = useStore((s) => s.settings.privacy);
+  return <ContentArt kind={card.kind} {...useContentUrl(card)} blurred={privacy} />;
+}
+
+export function ContentArt({ kind, url, away, blurred }: { kind: InscriptionKind; url: string; away?: boolean; blurred?: boolean }) {
   const [ref, seen] = useVisible<HTMLDivElement>();
   const [failed, setFailed] = useState(false);
   const [snippet, setSnippet] = useState<string | null>(null);
-  const { url, away } = useContentUrl(card);
-  const isText = card.kind === 'text' || card.kind === 'json';
+  const isText = kind === 'text' || kind === 'json';
+  useEffect(() => setFailed(false), [url]);
   useEffect(() => {
     if (seen && isText && url) void loadText(url, 220).then(setSnippet);
   }, [seen, isText, url]);
   return (
-    <div ref={ref} className={privacy ? 'blurred' : undefined} style={{ width: '100%', height: '100%' }}>
-      {!seen ? null : away ? <Tile kind={card.kind} away /> : (card.kind === 'image' || card.kind === 'svg') && !failed ? (
+    <div ref={ref} className={blurred ? 'blurred' : undefined} style={{ width: '100%', height: '100%' }}>
+      {!seen ? null : away ? <Tile kind={kind} away /> : (kind === 'image' || kind === 'svg') && !failed ? (
         <img className="media" src={url} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
       ) : isText && snippet ? (
         <div className="media-tile text">{snippet}</div>
       ) : (
-        <Tile kind={card.kind} />
+        <Tile kind={kind} />
       )}
     </div>
   );
@@ -105,15 +113,20 @@ export function InscriptionArt({ card }: { card: Pick<InscriptionCard, 'chain' |
 /** Full-size view on the inscription page. */
 export function InscriptionViewer({ card }: { card: InscriptionCard }) {
   const privacy = useStore((s) => s.settings.privacy);
-  const { url, away } = useContentUrl(card);
+  return <ContentView chain={card.chain} kind={card.kind} title={card.title} {...useContentUrl(card)} hidden={privacy} />;
+}
+
+/** `page`: a web page given as text instead of an address, shown without its scripts. */
+export function ContentView({ chain, kind, title, url, away, hidden, page }: { chain: InscriptionCard['chain']; kind: InscriptionKind; title: string | null; url: string; away?: boolean; hidden?: boolean; page?: string }) {
   const [body, setBody] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
-  const isText = card.kind === 'text' || card.kind === 'json';
+  const isText = kind === 'text' || kind === 'json';
+  useEffect(() => setFailed(false), [url]);
   useEffect(() => {
     setBody(null);
     if (!isText || !url) return;
     void loadText(url, 100_000).then((t) => {
-      if (card.kind === 'json') {
+      if (kind === 'json') {
         try {
           t = JSON.stringify(JSON.parse(t), null, 2);
         } catch {
@@ -122,18 +135,19 @@ export function InscriptionViewer({ card }: { card: InscriptionCard }) {
       }
       setBody(t || '(the content could not be loaded)');
     });
-  }, [url, isText, card.kind]);
+  }, [url, isText, kind]);
 
   let inner;
-  if (privacy) inner = <div className="media-tile">Hidden in privacy mode</div>;
-  else if (away) inner = <Tile kind={card.kind} away />;
-  else if ((card.kind === 'image' || card.kind === 'svg') && !failed) inner = <img className="media" src={url} alt={card.title ?? 'Inscription'} onError={() => setFailed(true)} />;
-  else if (card.kind === 'html') inner = <iframe src={url} sandbox="allow-scripts" referrerPolicy="no-referrer" loading="lazy" title="Inscription content" />;
+  if (hidden) inner = <div className="media-tile">Hidden in privacy mode</div>;
+  else if (away) inner = <Tile kind={kind} away />;
+  else if ((kind === 'image' || kind === 'svg') && !failed) inner = <img className="media" src={url} alt={title ?? 'Inscription'} onError={() => setFailed(true)} />;
+  else if (kind === 'html' && page !== undefined) inner = <iframe srcDoc={page} sandbox="" title="Preview of the page" />;
+  else if (kind === 'html') inner = <iframe src={url} sandbox="allow-scripts" referrerPolicy="no-referrer" loading="lazy" title="Inscription content" />;
   else if (isText) inner = <pre>{body ?? 'Loading…'}</pre>;
-  else if (card.kind === 'audio') inner = <div className="media-tile"><audio controls src={url} style={{ width: '100%' }} /></div>;
-  else if (card.kind === 'video') inner = <video className="media" controls loop muted playsInline src={url} />;
-  else inner = <Tile kind={card.kind} />;
-  return <div className={`viewer ${card.chain}`}>{inner}</div>;
+  else if (kind === 'audio') inner = <div className="media-tile"><audio controls src={url} style={{ width: '100%' }} /></div>;
+  else if (kind === 'video') inner = <video className="media" controls loop muted playsInline src={url} />;
+  else inner = <Tile kind={kind} />;
+  return <div className={`viewer ${chain}`}>{inner}</div>;
 }
 
 export function ChainMark({ chain }: { chain: InscriptionCard['chain'] }) {

@@ -14,6 +14,8 @@ import { setGate } from '../chain/gate';
 import type { AddressBalance, FeeRates, HistoryItem, InscriptionCard, ProviderStatus } from '../chain/types';
 import { DEFAULT_ENDPOINTS, type ChainId, type Endpoints } from '../core/networks';
 import { DEFAULT_RELAYS } from '../energy/nostr';
+import type { InscriptionKind } from '../core/inscriptions';
+import type { MintLock } from '../core/mint/mint';
 import type { Session } from '../core/sessions';
 import type { Utxo } from '../core/tx';
 import type { LinkKind } from '../mesh/link';
@@ -79,7 +81,7 @@ export interface ChainData {
   loading: boolean;
 }
 
-export type EventKind = 'listed' | 'delisted' | 'sold' | 'bought' | 'pool' | 'created' | 'imported' | 'sent' | 'received' | 'ordinal-sent' | 'ordinal-received' | 'note' | 'session' | 'backup' | 'swept' | 'shared' | 'claimed' | 'security';
+export type EventKind = 'minted' | 'listed' | 'delisted' | 'sold' | 'bought' | 'pool' | 'created' | 'imported' | 'sent' | 'received' | 'ordinal-sent' | 'ordinal-received' | 'note' | 'session' | 'backup' | 'swept' | 'shared' | 'claimed' | 'security';
 
 export interface LocalEvent {
   id: string;
@@ -144,6 +146,41 @@ export interface OwnListing {
   buying?: boolean;
   /** The transaction that ended it. */
   closedTxid?: string;
+}
+
+/**
+ * An inscription being created here (see state/mint.ts). It is remembered until
+ * it is in a block, because the money is set aside before the inscription
+ * exists. The two transactions themselves are in state/mintbox.ts.
+ */
+export interface OwnMint {
+  /** The inscription's id, certain before anything is sent. */
+  id: string;
+  accountId: string;
+  demo: boolean;
+  title: string | null;
+  contentType: string | null;
+  kind: InscriptionKind;
+  /** Bytes of content. */
+  size: number;
+  to: string;
+  /** It comes to this burner. */
+  mine: boolean;
+  postage: number;
+  parent: string | null;
+  /** What it takes to get the money back. Nothing secret. */
+  lock: MintLock;
+  /** Unix seconds. */
+  createdAt: number;
+  /** What still has to reach the network. 'commit': both transactions. 'reveal': the second one. 'sent': nothing. */
+  stage: 'commit' | 'reveal' | 'sent';
+  /** Why the network said no, in its own words. */
+  error?: string;
+  tries: number;
+  /** ms */
+  nextTry: number;
+  /** Goes on the market by itself once it is in a block. Agreed to in the Sell sheet. */
+  sell?: { price: number; payout: string };
 }
 
 /** A signed payment on its way to the network: ours, one handed to us, or one we carry for somebody else. */
@@ -312,6 +349,7 @@ export interface State {
   pools: PoolRecord[];
   pledges: PledgeRecord[];
   listings: OwnListing[];
+  mints: OwnMint[];
   /** The person agreed to look at the market during this visit. Asked again every time the wallet opens. */
   marketOpen: boolean;
   nearby: NearbyState;
@@ -375,6 +413,7 @@ let state: State = {
   pools: [],
   pledges: [],
   listings: [],
+  mints: [],
   marketOpen: false,
   nearby: DARK,
   pretendOffline: false,
@@ -437,6 +476,9 @@ export function isOpenOffer(s: State, l: OwnListing, accountId = s.activeId): bo
 /** The same, and still on the board. */
 export const isOnBoard = (s: State, l: OwnListing, accountId = s.activeId): boolean => l.state === 'active' && isOpenOffer(s, l, accountId);
 
+/** Mints of a burner that are not in a block yet. Like offers, the demo's and the real ones never mix. */
+export const isOwnMint = (s: State, m: OwnMint, accountId = s.activeId): boolean => m.accountId === accountId && m.demo === s.settings.demo;
+
 /** The person behind a wallet key, if they are within reach right now. */
 export function personByKey(s: State, key: string): Person | null {
   return Object.values(s.nearby.people).filter((p) => p.key === key).sort((a, b) => b.lastSeen - a.lastSeen)[0] ?? null;
@@ -466,9 +508,9 @@ function save(): void {
   saveTimer = null;
   const store = ls();
   if (!store || state.phase === 'loading') return;
-  const { accounts, activeId, settings, events, pending, sessions, notes, recents, scanned, exchanges, held, pools, pledges, listings } = state;
+  const { accounts, activeId, settings, events, pending, sessions, notes, recents, scanned, exchanges, held, pools, pledges, listings, mints } = state;
   try {
-    store.setItem(STATE_KEY, JSON.stringify({ accounts, activeId, settings, events: events.slice(0, 300), pending, sessions, notes: notes.slice(0, 500), recents: recents.slice(0, 30), scanned: scanned.slice(-400), exchanges: exchanges.slice(0, 400), held, pools, pledges, listings: listings.slice(0, 200) }));
+    store.setItem(STATE_KEY, JSON.stringify({ accounts, activeId, settings, events: events.slice(0, 300), pending, sessions, notes: notes.slice(0, 500), recents: recents.slice(0, 30), scanned: scanned.slice(-400), exchanges: exchanges.slice(0, 400), held, pools, pledges, listings: listings.slice(0, 200), mints: mints.filter((m) => !m.demo) }));
     // The cache is only for a fast first paint; drop transient flags and keep it small.
     const cache: State['data'] = {};
     for (const a of accounts) {
@@ -512,6 +554,7 @@ export function loadPersisted(): void {
         pools: p.pools ?? [],
         pledges: p.pledges ?? [],
         listings: p.listings ?? [],
+        mints: p.mints ?? [],
       };
       if (DEMO_BUILD) state.settings.demo = true;
     }

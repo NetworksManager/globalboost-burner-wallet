@@ -362,6 +362,32 @@ describe('when setting coins aside goes wrong', () => {
     expect(sent(swap)).toEqual(['aside', 'lock']);
   }, 60_000);
 
+  it('gives the next offer a name of its own when the network never took the first one in', async () => {
+    ledgers.ltc.automine = false;
+    const a = await walletLists(coinItem('ltc', 3 * COIN), coinItem('bsty', 50 * COIN));
+    // While the first is under way, nothing else is built on its coin.
+    ledgers.ltc.drop(a.p.plan.txid);
+    await expect(run(offers.prepareListing({ give: coinItem('ltc', 2 * COIN), want: coinItem('bsty', 50 * COIN) }))).rejects.toThrow('has not reached a block yet');
+    // For good: the network refuses it from now on.
+    const real = ledgers.ltc.broadcast.bind(ledgers.ltc);
+    ledgers.ltc.broadcast = (raw: string) => {
+      if (raw === a.p.plan.hex) throw new Error('bad-txns-inputs-missingorspent');
+      return real(raw);
+    };
+    vi.setSystemTime(Date.now() + 40 * 60_000);
+    await run(offers.tendOffers());
+    expect(record(a.swap).last).toMatchObject({ do: 'stop', text: expect.stringContaining('never took these coins in') });
+    expect(multi.openSwaps(multi.getMulti())).toBe(0);
+    ledgers.ltc.automine = true;
+    const b = await walletLists(coinItem('ltc', 2 * COIN), coinItem('bsty', 50 * COIN));
+    expect(b.swap).not.toBe(a.swap);
+    expect(b.p.plan.inputs[0].txid).toBe(a.p.plan.inputs[0].txid);
+    expect(record(b.swap).board?.state).toBe('listed');
+    // And it is found again from the key alone, like any other.
+    multi.setMulti({ swaps: [] });
+    expect((await run(offers.findForgotten())).found.map((f) => f.hash)).toEqual([b.swap]);
+  }, 60_000);
+
   it('sends it once, however often the button is held, and refuses what cannot be set aside', async () => {
     const p = await run(offers.prepareListing({ give: coinItem('bsty', 5 * COIN), want: coinItem('ltc', COIN) }));
     const all = await run(Promise.all([1, 2, 3].map(() => offers.setAsideAndList(p).then(() => 'sent', (e: Error) => e.message))));
@@ -463,6 +489,17 @@ describe('an open offer on the board', () => {
     await run(swaps.sendLock(lock));
     await run(offers.tendOffers());
     expect(board.rows[0].status).toBe('closed');
+  }, 60_000);
+
+  it('comes off the board before it is removed from the list', async () => {
+    const r = await run(swaps.makeOffer({ give: coinItem('bsty', 50 * COIN), want: coinItem('ltc', COIN) }));
+    await run(offers.listOnBoard(r.id));
+    web.down.add(HOST.bsty);
+    await expect(run(offers.removeOffer(r.id))).rejects.toThrow('still up');
+    web.down.clear();
+    await run(offers.removeOffer(r.id));
+    expect(board.rows[0].status).toBe('closed');
+    expect(swaps.swapById(r.id)).toBeUndefined();
   }, 60_000);
 
   it('is not put up when the board does not list its kind', async () => {

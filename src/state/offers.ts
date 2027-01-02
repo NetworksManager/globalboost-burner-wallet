@@ -28,10 +28,10 @@ import { HttpError } from '../chain/http';
 import { readSetAside } from '../chain/setaside';
 import { isUtxo, NETS, type NetId } from '../core/assets';
 import { deriveSwapSecret } from '../core/derive';
-import { defaultAddress, hexToBytes, watchList } from '../core/keys';
+import { hexToBytes, watchList } from '../core/keys';
 import { CHAINS, UTXO_CHAIN_IDS, type UtxoChainId } from '../core/networks';
 import { nextOfferStep, usableAnswer, type Answer, type SetAsideView } from '../core/swap/listing';
-import { buildSetAsideSpend, findSetAside, firstCoinOf, setAsideAddress, setAsideNonce, setAsideOf, setAsideReserve } from '../core/swap/setaside';
+import { buildSetAsideSpend, findSetAside, firstCoinOf, setAsideAddress, setAsideNonce, setAsideOf, SET_ASIDE_ATTEMPTS, setAsideReserve } from '../core/swap/setaside';
 import { encodeOffer, hashOfSecret, type SwapItem, type SwapOffer } from '../core/swap/terms';
 import type { HtlcCoin } from '../core/swap/htlc-utxo';
 import { buildCommit, moneyCoins, TxError, type TxPlan } from '../core/tx';
@@ -39,7 +39,7 @@ import { haptic } from '../ui/haptics';
 import { refresh, recordSent, requireActive, sendPlan, withKey } from './actions';
 import { flushMulti, getMulti, isListedSwap, isSetAside, markUsed, refreshNet, setMulti } from './multi';
 import { getState, quiet, reachable, setState, toast } from './store';
-import { acceptSwap, addSwap, adoptTerms, alone, coinsOn, describeItem, draftOffer, IN_FLIGHT, lastSent, look, maybeSent, offerOf, patch, prepareLock, readOffer, sendLock, swapById, termsOf, type BoardNote, type OfferInput, type SwapRecord } from './swaps';
+import { acceptSwap, addSwap, adoptTerms, alone, coinsOn, describeItem, draftOffer, forgetSwap, IN_FLIGHT, lastSent, look, maybeSent, offerOf, patch, prepareLock, readOffer, sendLock, swapById, type BoardNote, type OfferInput, type SwapRecord } from './swaps';
 
 const now = () => Math.floor(Date.now() / 1000);
 const isDemo = () => getState().settings.demo;
@@ -106,9 +106,13 @@ export async function prepareListing(input: OfferInput): Promise<ListingPreview>
   // The offer is named after the coin that pays first, so the burner's key alone can find it again.
   const first = moneyCoins(utxos)[0];
   if (!first) throw new TxError(`This burner has no ${NETS[chain].ticker} it can spend yet.`, 'funds');
-  const nonce = setAsideNonce(first);
-  const bare = await draftOffer(input, nonce);
-  if (swapById(bare.hash)) throw new Error('Another offer already uses this coin and has not reached a block yet. Wait a moment and try again.');
+  let nonce = setAsideNonce(first);
+  let bare = await draftOffer(input, nonce);
+  for (let n = 1, was = swapById(bare.hash); was; was = swapById(bare.hash), n++) {
+    if (isSetAside(was) || n >= SET_ASIDE_ATTEMPTS) throw new Error('Another offer already uses this coin and has not reached a block yet. Wait a moment and try again.');
+    nonce = setAsideNonce(first, n); // an offer the network never took in: this one gets a name of its own
+    bare = await draftOffer(input, nonce);
+  }
   const s = setAsideOf(bare);
   const reserve = setAsideReserve(chain, feeRate);
   const plan = await withKey(account.id, (key) => buildCommit({ chain, key, utxos, outputs: [{ address: setAsideAddress(s), value: Number(give.amount) + reserve, note: 'Set aside' }], feeRate, getRawTx }));
@@ -207,6 +211,17 @@ async function takeDown(r: SwapRecord): Promise<void> {
   } catch (e) {
     if (e instanceof HttpError && (e.status === 404 || e.status === 403)) note(r.id, { state: 'closed' });
   }
+}
+
+/** Removes an offer or an ended swap from the list. One that still hangs on the board comes down first, or people would answer to nobody. */
+export async function removeOffer(id: string): Promise<void> {
+  const r = swapById(id);
+  if (!r) return;
+  if (isListedSwap(r) && !isSetAside(r)) {
+    await takeDown(r);
+    if (isListedSwap(swapById(id)!)) throw new Error('The Ordpool board did not answer, so this offer is still up. Try again in a moment, or wait until it runs out.');
+  }
+  forgetSwap(id);
 }
 
 /* ---------------- offers of others ---------------- */
@@ -525,9 +540,11 @@ export async function findForgotten(accountId = requireActive().id): Promise<{ f
         const raw = await provider.getRawTx(h.txid);
         const first = firstCoinOf(raw);
         if (!first) continue;
-        const hash = await withKey(accountId, ({ priv }) => hashOfSecret(deriveSwapSecret(priv, setAsideNonce(first))));
-        const coin = findSetAside(raw, { chain, hash: hexToBytes(hash), owner: pub });
-        if (coin && !(await provider.getOutspend(coin.txid, coin.vout))) found.push({ chain, hash, coin });
+        const hashes = await withKey(accountId, ({ priv }) => Array.from({ length: SET_ASIDE_ATTEMPTS }, (_, n) => hashOfSecret(deriveSwapSecret(priv, setAsideNonce(first, n)))));
+        for (const hash of hashes) {
+          const coin = findSetAside(raw, { chain, hash: hexToBytes(hash), owner: pub });
+          if (coin && !(await provider.getOutspend(coin.txid, coin.vout))) found.push({ chain, hash, coin });
+        }
       }
     } catch {
       silent.push(chain);
@@ -541,7 +558,23 @@ export function takeBackForgotten(f: Forgotten, accountId = requireActive().id):
   return release(accountId, { chain: f.chain, hash: hexToBytes(f.hash), coin: f.coin }, () => toast('On their way back to your burner', 'success'));
 }
 
-/** Where the coins go when they come back. */
-export const homeAddress = (chain: UtxoChainId): string => defaultAddress(hexToBytes(requireActive().pub), chain).address;
-/** The terms of a taken offer, for the screens. */
-export { termsOf };
+
+/* ---------------- what the screens start with ---------------- */
+
+/** The pair the Swap screen opens on: BSTY for LTC, the one most people come for. A link can name others ("give=doge&want=bsty"). */
+export function startingPair(q: URLSearchParams): { give: NetId; want: NetId } {
+  const net = (v: string | null): NetId | null => (v && Object.hasOwn(NETS, v) && NETS[v as NetId].level === 'full' ? (v as NetId) : null);
+  const give = net(q.get('give')) ?? net(q.get('net')) ?? 'bsty';
+  return { give, want: net(q.get('want')) ?? (give === 'ltc' ? 'bsty' : 'ltc') };
+}
+
+/** "1 LTC = 250 BSTY", for an offer the board would list. Null for any other. */
+export function rateText(o: { give: SwapItem; want: SwapItem }): string | null {
+  if (!fitsBoard(o) || o.give.kind !== 'coin' || o.want.kind !== 'coin') return null;
+  const [bsty, coin] = o.give.net === 'bsty' ? [o.give, o.want] : [o.want, o.give];
+  const rate = Number(bsty.amount) / Number(coin.amount);
+  if (!Number.isFinite(rate) || rate <= 0) return null;
+  // Four figures are enough to compare two offers by.
+  const text = rate.toLocaleString('en-US', { maximumFractionDigits: Math.min(8, Math.max(0, 3 - Math.floor(Math.log10(rate)))) });
+  return `1 ${NETS[coin.net].ticker} = ${text} BSTY`;
+}

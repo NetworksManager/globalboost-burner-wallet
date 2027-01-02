@@ -13,6 +13,7 @@ const { boot, refresh, totalsOf } = await import('../src/state/actions');
 const { chainData, getState, setState } = await import('../src/state/store');
 const multi = await import('../src/state/multi');
 const swaps = await import('../src/state/swaps');
+const offers = await import('../src/state/offers');
 const { DEMO_NFT, demoSetNftOwner } = await import('../src/chain/demo-multi');
 const { NET_IDS, NETS } = await import('../src/core/assets');
 const { exposureOf } = multi;
@@ -151,6 +152,48 @@ describe('a swap through the wallet', () => {
     await run(swaps.sendLock(preview));
     expect(await finish(record.id)).toMatchObject({ outcome: 'swapped' });
     expect((await run(multi.loadNfts(id(), 'eth'))).map((c) => c.tokenId)).toEqual([7n]);
+  });
+
+  it('lists an offer with coins set aside, and locks for the made-up taker by itself', async () => {
+    const b0 = bsty();
+    const p = await run(offers.prepareListing({ give: { kind: 'coin', net: 'bsty', amount: 30_00000000n }, want: { kind: 'coin', net: 'ltc', amount: 10_000_000n } }));
+    const r = await run(offers.setAsideAndList(p));
+    expect(r).toMatchObject({ demo: true, board: { server: 'demo', state: 'listed' } });
+    expect(bsty()).toBe(b0 - 30_00000000 - p.reserve - p.plan.fee);
+    await until(async () => (await run(offers.tendOffer(r.id)), swaps.swapById(r.id)!.txs.some((t) => t.what === 'lock')), 120_000);
+    expect(await finish(r.id)).toMatchObject({ outcome: 'swapped' });
+    await run(offers.tendOffer(r.id));
+    expect(swaps.openSwaps(id())).toEqual([]);
+  });
+
+  it('takes an offer of a made-up person from the board, to the end', async () => {
+    const page = await run(offers.browseBoard({ give: 'ltc', want: 'bsty' }));
+    expect(page.rows[0].offer.setAside).toBeDefined();
+    expect(await run(offers.fundsOf(page.rows[0].offer))).toBe('there');
+    const l0 = held('ltc');
+    const r = await run(offers.takeOffer(page.rows[0].text, page.rows[0].id));
+    await until(async () => (await run(swaps.look(r.id)))?.step.do === 'lock');
+    await run(swaps.sendLock(await run(swaps.prepareLock(r.id))));
+    expect(await finish(r.id)).toMatchObject({ outcome: 'swapped' });
+    await run(multi.refreshNet(id(), 'ltc'));
+    expect(held('ltc') - l0).toBe(40_000_000n);
+    // What the demo cannot play, it says before anything is agreed.
+    const other = (await run(offers.browseBoard({ give: 'bsty', want: 'ltc' }))).rows.find((x) => !x.own)!;
+    await expect(run(offers.takeOffer(other.text, other.id))).rejects.toThrow('The demo does not send on Litecoin');
+  });
+
+  it('opens on BSTY for LTC, and takes another pair from a link', () => {
+    const pair = (q: string) => Object.values(offers.startingPair(new URLSearchParams(q))).join('>');
+    expect(pair('')).toBe('bsty>ltc');
+    expect(pair('give=doge&want=bsty')).toBe('doge>bsty');
+    expect(pair('give=ltc')).toBe('ltc>bsty');
+    expect(pair('give=nft&net=eth')).toBe('eth>ltc');
+    expect(pair('give=sol&want=__proto__')).toBe('bsty>ltc');
+    const coin = (net: 'bsty' | 'ltc' | 'doge' | 'btc', amount: bigint) => ({ kind: 'coin' as const, net, amount });
+    expect(offers.rateText({ give: coin('bsty', 250_00000000n), want: coin('ltc', 1_00000000n) })).toBe('1 LTC = 250 BSTY');
+    expect(offers.rateText({ give: coin('doge', 1900_00000000n), want: coin('bsty', 1000_00000000n) })).toBe('1 DOGE = 0.5263 BSTY');
+    expect(offers.rateText({ give: coin('btc', 1n), want: coin('ltc', 1n) })).toBeNull();
+    expect(offers.rateText({ give: coin('bsty', 1n), want: coin('ltc', 0n) })).toBeNull();
   });
 
   it('refuses an answer that changes the offer, and an offer on a network that cannot swap yet', async () => {

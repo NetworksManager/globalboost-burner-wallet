@@ -73,12 +73,16 @@ export const setAsideOutputScript = (s: SetAside): Uint8Array => payment(s).scri
 /**
  * The nonce behind such an offer's secret (derive.ts, deriveSwapSecret), named
  * after the first coin that pays for it. A coin is spent once, so no two
- * offers share one, and the burner's key and the chain alone are enough to
- * find the coins again when this browser has forgotten the offer.
+ * offers on a chain share one, and the burner's key and the chain alone are
+ * enough to find the coins again when this browser has forgotten the offer.
+ * `attempt` counts offers whose transaction never reached a block, so the next
+ * one from the same coin gets a name of its own.
  */
-export function setAsideNonce(first: { txid: string; vout: number }): Uint8Array {
-  return sha256(utf8.decode(`GlobalBoost Burner/set aside v1/${first.txid}:${first.vout}`)).slice(0, 16);
+export function setAsideNonce(first: { txid: string; vout: number }, attempt = 0): Uint8Array {
+  return sha256(utf8.decode(`GlobalBoost Burner/set aside v1/${first.txid}:${first.vout}${attempt ? `/${attempt}` : ''}`)).slice(0, 16);
 }
+/** How many of those there can be. */
+export const SET_ASIDE_ATTEMPTS = 5;
 
 const parse = (rawHex: string) => btc.Transaction.fromRaw(hex.decode(rawHex), { allowUnknownOutputs: true, allowUnknownInputs: true, allowLegacyWitnessUtxo: true, disableScriptCheck: true });
 

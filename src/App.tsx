@@ -34,6 +34,7 @@ import { Receive } from './ui/screens/Receive';
 import { Send } from './ui/screens/Send';
 import { Sessions } from './ui/screens/Sessions';
 import { Settings } from './ui/screens/Settings';
+import { Board } from './ui/screens/Board';
 import { NewSwap, OpenAnswer, OpenOffer, SwapPage, Swaps } from './ui/screens/Swap';
 import { Claim, Share } from './ui/screens/Share';
 import { Tip } from './ui/screens/Tip';
@@ -239,6 +240,7 @@ function Shell() {
   else if (first === 'assets' && second && second in NETS) page = <AssetPage key={second} net={second as NetId} />;
   else if (first === 'assets') page = <Assets />;
   else if (first === 'swap' && second === 'new') page = <NewSwap key={route.query.toString()} />;
+  else if (first === 'swap' && second === 'board') page = <Board />;
   else if (first === 'swap' && second === 'o' && third) page = <OpenOffer key={third} payload={third} />;
   else if (first === 'swap' && second === 't' && third) page = <OpenAnswer key={third} payload={third} />;
   else if (first === 'swap' && second) page = <SwapPage key={second} id={second} />;

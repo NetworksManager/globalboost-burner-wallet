@@ -4,7 +4,9 @@ import type { ChainId, UtxoChainId } from '../core/networks';
 import { getState } from '../state/store';
 import type { ChainAdapter } from './adapter';
 import { bitcoinProvider } from './bitcoin';
+import { ordpoolBoard, type BoardApi } from './board';
 import { demoProvider } from './demo';
+import { demoBoard } from './demo-board';
 import { demoMarket } from './demo-market';
 import { demoAdapter } from './demo-multi';
 import { NET_ENDPOINTS, type EndpointKey } from './endpoints';
@@ -35,6 +37,12 @@ export function marketFor(): MarketApi {
   const key = demo ? 'demo' : endpoints.ordpool;
   if (market?.key !== key) market = { key, api: demo ? demoMarket() : ordpoolMarket(endpoints.ordpool) };
   return market.api;
+}
+
+/** The notice board for swap offers, on the same server. */
+export function boardFor(): BoardApi {
+  const { demo, endpoints } = getState().settings;
+  return demo ? demoBoard() : ordpoolBoard(endpoints.ordpool);
 }
 
 /* ---------------- every network, behind one interface ---------------- */

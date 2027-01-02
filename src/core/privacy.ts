@@ -74,8 +74,8 @@ export function privacyStatus(s: Situation): PrivacyStatus {
   const text = {
     local: s.held > 0 ? `${n(s.held, 'payment')} in hand. Nothing goes online until you say so.` : 'Nothing leaves this device. Nearby still works.',
     offline: s.held > 0 ? `${n(s.held, 'payment')} in hand. ${s.held === 1 ? 'It goes' : 'They go'} online when there is a connection.` : 'Nothing can leave right now. Nearby still works.',
-    online: 'Your Ordpool and Bitcoin servers can see which addresses you ask about.',
-    public: `${n(s.offers, 'offer')} on the market ${s.offers === 1 ? 'shows' : 'show'} this burner's address to everybody.`,
+    online: 'Your Ordpool, Bitcoin, Litecoin and Dogecoin servers can see which addresses you ask about.',
+    public: `${n(s.offers, 'offer')} on Ordpool ${s.offers === 1 ? 'shows' : 'show'} this burner's address to everybody.`,
   }[reach];
   const facts: Fact[] = [
     s.localOnly
@@ -87,7 +87,7 @@ export function privacyStatus(s: Situation): PrivacyStatus {
       text: s.held + s.waiting === 0 ? (s.history ? 'None on their way. What has settled is public for good.' : 'None yet.') : [s.held > 0 && `${s.held} in hand, not online`, s.waiting > 0 && `${s.waiting} online, waiting for a block`].filter(Boolean).join('. ') + '.',
       open: s.waiting > 0 || s.history,
     },
-    { id: 'market', label: 'Market', text: s.offers ? `${n(s.offers, 'offer')} open. The address, the price and the inscription are public.` : 'You have nothing on it.', open: s.offers > 0 },
+    { id: 'market', label: 'Market', text: s.offers ? `${n(s.offers, 'offer')} open, on the market or the swap board. The address and what is asked for it are public.` : 'You have nothing on it.', open: s.offers > 0 },
   ];
   if (s.far && !s.demo) facts.push({ id: 'relays', label: 'Relays', text: s.localOnly ? 'Hung up while local mode is on.' : 'Connected, to reach people who are away. They see sealed messages, not your address.', open: !s.localOnly });
   return { reach, label, text, facts };

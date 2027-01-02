@@ -352,6 +352,8 @@ export interface State {
   mints: OwnMint[];
   /** The person agreed to look at the market during this visit. Asked again every time the wallet opens. */
   marketOpen: boolean;
+  /** The same for the swap board. */
+  boardOpen: boolean;
   nearby: NearbyState;
   /** Demo only: behave as if there were no internet. */
   pretendOffline: boolean;
@@ -415,6 +417,7 @@ let state: State = {
   listings: [],
   mints: [],
   marketOpen: false,
+  boardOpen: false,
   nearby: DARK,
   pretendOffline: false,
   toasts: [],

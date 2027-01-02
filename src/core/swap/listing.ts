@@ -70,7 +70,7 @@ export function nextOfferStep(o: SwapOffer, seen: { coin: SetAsideView | null; a
     return expired ? { do: 'over', text: 'This offer has expired. Nothing was locked.' } : { do: 'wait', text: waiting(usable, want) ?? 'Waiting for somebody to take it. Nothing is set aside or locked.' };
   }
   if (coin.state === 'unknown') return { do: 'wait', text: `${give} cannot be read right now${coin.problem ? ` (${coin.problem.replace(/\.$/, '')})` : ''}. Trying again.` };
-  if (coin.state === 'spent') return coin.confirmations > 0 ? { do: 'over', text: 'The coins set aside for this offer have moved on.' } : { do: 'wait', text: `The coins set aside for this offer are on the move. Waiting for ${give} to put that in a block.` };
+  if (coin.state === 'spent') return coin.confirmations > 0 ? { do: 'over', text: coin.problem ?? 'The coins set aside for this offer have moved on.' } : { do: 'wait', text: `The coins set aside for this offer are on the move. Waiting for ${give} to put that in a block.` };
   if (coin.state === 'none') return { do: 'wait', text: `Your coins are being set aside. Waiting for ${give} to show it.` };
   if (coin.confirmations < 1) return { do: 'wait', text: `Your coins are set aside. Waiting for ${give} to put that in a block.` };
   if (taken) return { do: 'take', answer: taken.text, text: 'Somebody took your offer. Locking your side for them.' };

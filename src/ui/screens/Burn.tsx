@@ -21,7 +21,7 @@ import { AddressInput } from '../components/inputs';
 import { TxPreview } from '../components/TxPreview';
 import { Banner, ChainChip, HoldButton, PageHead, Spinner, Switch } from '../components/ui';
 import { asset, NETS, type AssetDef } from '../../core/assets';
-import { ensureProfile, refreshAllNets, unreadNets, useMulti, type Unread } from '../../state/multi';
+import { ensureProfile, isOpenSwap, refreshAllNets, unreadNets, useMulti, type Unread } from '../../state/multi';
 import { useAccount, useChain, useTotals } from '../hooks';
 import { go } from '../router';
 
@@ -119,7 +119,7 @@ export function Burn() {
   const home = useStore((s) => (id ? s.data[id] : undefined));
   const unread = useMemo(() => (id ? unreadNets(multi, id) : []), [multi, home, id]);
   const silent = unread.filter((u) => u.why !== 'hidden');
-  const swapping = useMulti((m) => m.swaps.filter((r) => r.accountId === account?.id && r.last?.do !== 'stop' && r.txs.some((t) => t.what === 'lock')).length);
+  const swapping = useMulti((m) => m.swaps.filter((r) => r.accountId === account?.id && isOpenSwap(r)).length);
   if (!account && !burning) {
     return (
       <div className="empty" style={{ paddingTop: '16vh' }}>
@@ -178,7 +178,7 @@ export function Burn() {
         )}
         {swapping > 0 && (
           <Banner kind="bad">
-            {swapping === 1 ? 'A swap of this burner still has' : `${swapping} swaps of this burner still have`} something locked. Only this burner's key can collect it or take it back. Let {swapping === 1 ? 'it' : 'them'} end first: <button className="linkbtn" onClick={() => go('/swap')}>see swaps</button>
+            {swapping === 1 ? 'A swap of this burner still has' : `${swapping} swaps of this burner still have`} coins locked or set aside. Only this burner's key can collect them or take them back. Let {swapping === 1 ? 'it' : 'them'} end first: <button className="linkbtn" onClick={() => go('/swap')}>see swaps</button>
           </Banner>
         )}
         {elsewhere.length > 0 && (

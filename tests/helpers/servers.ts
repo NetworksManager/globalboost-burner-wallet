@@ -20,7 +20,7 @@ class Refused extends Error {
     super(String(status));
   }
 }
-const no = (status: number, body: unknown): never => {
+export const no = (status: number, body: unknown): never => {
   throw new Refused(status, body);
 };
 

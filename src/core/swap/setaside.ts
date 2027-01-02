@@ -96,6 +96,12 @@ export function firstCoinOf(rawTxHex: string): { txid: string; vout: number } | 
   return i.txid && i.index !== undefined ? { txid: hex.encode(i.txid), vout: i.index } : null;
 }
 
+/** True when a transaction really spends the coin, whatever a server says about it. */
+export function spendsCoin(rawTxHex: string, coin: { txid: string; vout: number }): boolean {
+  const tx = parse(rawTxHex);
+  return Array.from({ length: tx.inputsLength }, (_, i) => tx.getInput(i)).some((i) => !!i.txid && hex.encode(i.txid) === coin.txid && i.index === coin.vout);
+}
+
 /* ---------------- what it costs ---------------- */
 
 /** One set-aside coin into a lock and change: about 190 virtual bytes with SegWit, about 300 bytes without. */

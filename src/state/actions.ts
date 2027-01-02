@@ -212,7 +212,7 @@ export function updateSettings(patch: Partial<Settings>): void {
     // Different data source: forget what the old one said.
     resetDemo();
     resetDemoMarket();
-    setState({ data: {}, pending: [], held: [], exchanges: [], pools: [], pledges: [], listings: withoutDemo(), mints: realMints(), marketOpen: false });
+    setState({ data: {}, pending: [], held: [], exchanges: [], pools: [], pledges: [], listings: withoutDemo(), mints: realMints(), marketOpen: false, boardOpen: false });
     void refresh(undefined, CHAIN_IDS, { force: true });
   }
 }
@@ -555,6 +555,7 @@ export function recordSent(plan: TxPlan, meta: SendMeta = {}, { txid = plan.txid
   if (held) setState((s) => ({ held: [...s.held, { txid, hex: plan.hex, chain: plan.chain, role: 'mine', accountId: account.id, exchange: meta.exchange, addedAt: Date.now(), tries: 0, nextTry: 0 }] }));
   const kind = meta.kind ?? (plan.kind === 'inscription' ? 'ordinal-sent' : plan.kind === 'sweep' ? 'swept' : plan.kind === 'purchase' ? 'bought' : 'sent');
   setState((s) => {
+    // The address of a lock, or of coins set aside, is for that once. Nobody should be offered it to pay to.
     const recents = [...recipients.map((address) => ({ chain: plan.chain, address, label: meta.label, lastUsed: Date.now() })), ...s.recents.filter((r) => !(r.chain === plan.chain && recipients.includes(r.address)))].slice(0, 30);
     // Spending a pledged coin voids the pledge.
     const gone = new Set(pending.spent);
@@ -562,7 +563,7 @@ export function recordSent(plan: TxPlan, meta: SendMeta = {}, { txid = plan.txid
       const d = p.accountId === account.id ? decodePledge(b64url.dec(p.wire)) : null;
       return !d || !gone.has(`${d.txid}:${d.vout}`);
     });
-    return { pledges, pending: [pending, ...s.pending], recents: kind === 'swept' || kind === 'shared' || kind === 'bought' || kind === 'minted' || plan.kind === 'split' ? s.recents : recents };
+    return { pledges, pending: [pending, ...s.pending], recents: kind === 'swept' || kind === 'shared' || kind === 'bought' || kind === 'minted' || plan.kind === 'split' || plan.kind === 'lock' || plan.kind === 'commit' ? s.recents : recents };
   });
   logEvent({
     accountId: account.id, kind, chain: plan.chain, txid, amount: plan.sent,

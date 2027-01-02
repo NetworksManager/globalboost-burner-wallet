@@ -9,6 +9,7 @@ import { DEMO_BUILD, setState, toast } from './state/store';
 import { startEnergy } from './state/energy';
 import { startMarket } from './state/market';
 import { startMint } from './state/mint';
+import { startOffers } from './state/offers';
 import { startSwaps } from './state/swaps';
 import { startSync } from './state/sync';
 
@@ -38,6 +39,7 @@ function start(): void {
       startConnect();
       startEnergy();
       startSwaps();
+      startOffers();
       startMarket();
       startMint();
     })

@@ -28,6 +28,7 @@ Like Nearby, the multi-chain layer and swaps were tested against models only. Th
 | The lock contract, deployed | It is on each EVM network, and the addresses are in `SWAP_CONTRACTS`. |
 | A swap on test networks, both roles | BSTY for a test token, an inscription for a test NFT, and one swap left to refund on purpose. |
 | The same with pocket money | On GlobalBoost and one EVM network first. |
+| An offer with coins set aside, on the live board | Listed by one burner, taken by another, swapped, for BSTY and LTC. The steps are in section 9 there. |
 
 ## 1c. One real sale
 
@@ -108,6 +109,11 @@ How each family would lock is in [docs/UNIVERSAL.md, section 10](docs/UNIVERSAL.
 
 - **Sending on Solana, Tron, the XRP Ledger, Stellar, NEAR and Sui**, then swaps on each: Tron with the same contract,
   the XRP Ledger and Stellar with what their ledgers already have, the others with a small program.
+- **The set-aside coins shown on the board's website.** The wallet checks them already; the steps for the explorer are in
+  [docs/UNIVERSAL.md, section 4](docs/UNIVERSAL.md#for-the-board-and-for-anybody-else-who-reads-offers).
+- **A word when somebody takes your offer.** A maker has to look in every nine hours. A notification from the service worker
+  would need a server to push it, so the honest version is a reminder set by the wallet itself.
+- **Inscriptions on the board**, with the piece set aside. The script carries one; the board lists coins only.
 - **Offers over the mesh and Nostr**, signed by the burner, so a swap can start between two people in a room without a
   link changing hands.
 - **A neighbour who collects for you.** Collecting on an EVM chain can be sent by anyone, and a Bitcoin-style collect

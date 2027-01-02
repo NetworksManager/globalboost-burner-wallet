@@ -22,7 +22,7 @@ class Socket {
 }
 vi.stubGlobal('WebSocket', Socket);
 
-const { adapterFor, marketFor, providerFor, utxoProviderFor } = await import('../src/chain');
+const { adapterFor, boardFor, marketFor, providerFor, utxoProviderFor } = await import('../src/chain');
 const { gatedSocket, gatedUrl, isLocal } = await import('../src/chain/gate');
 const { NET_IDS, NETS } = await import('../src/core/assets');
 const { privacyStatus, lifeOf, settlementOf } = await import('../src/core/privacy');
@@ -51,6 +51,11 @@ describe('the gate', () => {
       () => marketFor().list('x', 'y'),
       () => marketFor().purchase(1, { payFrom: 'a', receive: 'b', feeRate: 1 }),
       () => marketFor().broadcast('00'),
+      () => boardFor().browse({}),
+      () => boardFor().put('o'),
+      () => boardFor().answer(1, 't'),
+      () => boardFor().answers(1, 'x'),
+      () => boardFor().takeDown(1, 'x'),
       ...NET_IDS.filter((n) => NETS[n].level !== 'address').map((n) => async () => adapterFor(n, () => new Uint8Array(33)).getBalance('0x' + '1'.repeat(40), [], () => undefined)),
     ];
     // Some adapters report what they could not read instead of failing. What matters is that nobody was asked.

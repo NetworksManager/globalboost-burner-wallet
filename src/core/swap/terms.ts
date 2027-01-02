@@ -70,6 +70,13 @@ export interface SwapOffer {
   gap: number;
   /** Unix seconds. The offer cannot be accepted after this. */
   expires: number;
+  /**
+   * The coin the maker has set aside on chain for this offer (setaside.ts), if
+   * they did. Anybody can check that it is there. It is not a lock: the maker
+   * can take it back, so it never stands in for one. A taker's answer repeats
+   * it like everything else in the offer.
+   */
+  setAside?: { txid: string; vout: number; value: number };
 }
 
 export interface SwapTerms extends Omit<SwapOffer, 'expires'> {
@@ -166,7 +173,15 @@ export function offerProblem(o: SwapOffer, now: number, policy: Policy = POLICY)
   if (o.gap < policy.minGap) return 'The refund times are too close together to be safe.';
   if (o.takerWindow + o.gap > policy.maxTotal) return 'The offer would lock assets for too long.';
   if (!Number.isSafeInteger(o.expires) || o.expires <= now) return 'This offer has expired.';
-  return null;
+  return setAsideProblem(o);
+}
+
+/** An offer that says coins are set aside for it has to say which, and that they are enough. Whether they are there is a question for the chain. */
+function setAsideProblem({ setAside: s, give }: SwapOffer): string | null {
+  if (s === undefined) return null;
+  if (!s || typeof s !== 'object' || give.kind !== 'coin' || !isUtxo(give.net)) return 'The offer does not say clearly what is set aside for it.';
+  if (typeof s.txid !== 'string' || !HEX64.test(s.txid) || !Number.isSafeInteger(s.vout) || s.vout < 0 || !Number.isSafeInteger(s.value)) return 'The offer does not say clearly what is set aside for it.';
+  return BigInt(s.value) < give.amount ? 'Less is set aside for this offer than it gives.' : null;
 }
 
 /** What is wrong with terms, or null. Both sides run this before they lock. */

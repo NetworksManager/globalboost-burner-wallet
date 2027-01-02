@@ -12,6 +12,7 @@
 import { useSyncExternalStore } from 'react';
 import { adapterFor, endpointOf, setNetEndpoints, utxoProviderFor } from '../chain';
 import type { Collectible, Intent } from '../chain/adapter';
+import { resetDemoBoard } from '../chain/demo-board';
 import { resetDemoMulti } from '../chain/demo-multi';
 import { NET_ENDPOINTS, SWAP_CONTRACTS, type EndpointKey } from '../chain/endpoints';
 import { parseEvmAddress } from '../core/addresses';
@@ -56,6 +57,34 @@ export interface MultiState {
   swaps: SwapRecord[];
 }
 
+/* ---------------- swaps, as the rest of the wallet counts them ---------------- */
+
+/** Coins set aside for an offer that are still out, as far as the chain has said. */
+export const isSetAside = (r: Pick<SwapRecord, 'aside'>): boolean => !!r.aside && !r.aside.done;
+/** A swap with something out of the burner that only its record and its key can bring back. */
+export const isOpenSwap = (r: SwapRecord): boolean => isSetAside(r) || (r.last?.do !== 'stop' && r.txs.some((t) => t.what === 'lock'));
+/** An offer of ours that hangs on the board right now. */
+export const isListedSwap = (r: SwapRecord, at = Date.now()): boolean => r.role === 'maker' && r.board?.state === 'listed' && r.board.until * 1000 > at;
+
+/** How far a record has come. Of two copies of one swap, the one that knows more is right. */
+const progress = (r: SwapRecord): number => (r.terms ? 1 : 0) + r.txs.length * 2 + (r.aside?.done ? 1 : 0) + (r.board ? 1 : 0) + (r.board?.token ? 1 : 0) + (r.secret ? 1 : 0);
+
+/**
+ * Two lists of swaps into one, for two tabs that share this browser's storage.
+ * `base` leads: what it lacks was removed there, unless it is open (an open one
+ * cannot be removed) or too new to have been seen.
+ */
+export function mergeSwaps(base: SwapRecord[], extra: SwapRecord[], newerThan = Infinity): SwapRecord[] {
+  const other = new Map(extra.map((r) => [r.id, r]));
+  const known = new Set(base.map((r) => r.id));
+  const late = extra.filter((r) => !known.has(r.id) && (isOpenSwap(r) || r.createdAt > newerThan));
+  const both = base.map((r) => {
+    const o = other.get(r.id);
+    return o && progress(o) > progress(r) ? o : r;
+  });
+  return late.length ? [...late, ...both].sort((a, b) => b.createdAt - a.createdAt) : both;
+}
+
 const KEY = 'gbb:multi';
 const EMPTY: MultiState = { profiles: {}, balances: {}, errors: {}, gaps: {}, loading: {}, tracked: {}, endpoints: {}, contracts: { ...SWAP_CONTRACTS }, safe: {}, used: {}, swaps: [] };
 
@@ -74,15 +103,49 @@ function load(): MultiState {
   }
 }
 
+/** What another tab has written since. Null when there is nothing, or nothing that can be read. */
+function storedSwaps(raw = globalThis.localStorage?.getItem(KEY)): SwapRecord[] | null {
+  try {
+    const list = raw ? (JSON.parse(raw) as Partial<MultiState>).swaps : null;
+    return Array.isArray(list) ? list : null;
+  } catch {
+    return null;
+  }
+}
+
 function save(): void {
   saveTimer = null;
   try {
+    // A tab that slept through what another one did must not write that away again.
+    const elsewhere = storedSwaps();
+    if (elsewhere) state = { ...state, swaps: mergeSwaps(state.swaps, elsewhere) };
     const { errors: _e, gaps: _g, loading: _l, ...keep } = state;
     const contracts = Object.fromEntries(Object.entries(keep.contracts).filter(([net, at]) => at !== SWAP_CONTRACTS[net as EvmNetId]));
     globalThis.localStorage?.setItem(KEY, JSON.stringify({ ...keep, contracts }));
   } catch {
     /* storage full or blocked: everything here can be read again from the chains */
   }
+}
+
+/** Writes everything down now. For the moment before something is sent that only its record can bring back. */
+export function flushMulti(): void {
+  if (saveTimer) clearTimeout(saveTimer);
+  save();
+}
+
+// Another tab of this wallet saved something: a swap it moved along is not moved again from here.
+if (typeof window !== 'undefined') {
+  window.addEventListener?.('storage', (e) => {
+    const theirs = e.key === KEY ? storedSwaps(e.newValue ?? undefined) : null;
+    if (!theirs) return;
+    const mine = new Map(state.swaps.map((r) => [r.id, r]));
+    const merged = mergeSwaps(theirs, state.swaps, Date.now() - 5000).map((r) => {
+      const own = mine.get(r.id);
+      return own && progress(own) >= progress(r) ? own : r;
+    });
+    // Only news is taken over. Taking over everything would be saved, which the other tab hears of, and so on for ever.
+    if (merged.length !== state.swaps.length || merged.some((r) => mine.get(r.id) !== r)) setMulti({ swaps: merged });
+  });
 }
 
 export const getMulti = (): MultiState => state;
@@ -117,7 +180,9 @@ subscribeMain(() => {
   if (main.settings.demo !== wasDemo) {
     wasDemo = main.settings.demo;
     resetDemoMulti();
-    setMulti({ balances: {}, errors: {}, gaps: {}, swaps: [], tracked: {} });
+    resetDemoBoard();
+    // Real swaps stay, out of sight: one that is open can only be brought back with its record.
+    setMulti((s) => ({ balances: {}, errors: {}, gaps: {}, swaps: s.swaps.filter((r) => !r.demo), tracked: {} }));
   }
 });
 
@@ -244,8 +309,10 @@ export function exposureOf(s: MultiState, accountId: string | null): number {
   return worst;
 }
 
-/** Swaps with something locked that still has to be collected or taken back. */
-export const openSwaps = (s: MultiState): number => s.swaps.filter((r) => !r.demo && r.last?.do !== 'stop' && r.txs.some((t) => t.what === 'lock')).length;
+/** Swaps with something locked or set aside that still has to be collected or taken back. */
+export const openSwaps = (s: MultiState): number => s.swaps.filter((r) => !r.demo && isOpenSwap(r)).length;
+/** Offers on the swap board. They name this burner's public key, and with it every address of the Bitcoin family. */
+export const listedSwaps = (s: MultiState, accountId?: string | null): number => s.swaps.filter((r) => (!accountId || r.accountId === accountId) && !!r.demo === getState().settings.demo && isListedSwap(r)).length;
 
 /* ---------------- settings ---------------- */
 

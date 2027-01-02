@@ -148,6 +148,8 @@ export function AssetPage({ net }: { net: NetId }) {
         </section>
       ) : null}
 
+      {(net === 'ltc' || net === 'doge') && <button className="btn block" onClick={() => go(`/swap/new?give=${net}&want=bsty`)}><ArrowLeftRight size={17} /> Swap {def.ticker} for BSTY</button>}
+
       {isEvm(net) && <Nfts net={net} accountId={account.id} />}
 
       <section className="card stack">

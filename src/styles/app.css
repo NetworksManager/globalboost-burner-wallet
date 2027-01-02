@@ -502,6 +502,12 @@ canvas {
   background: var(--ok-soft);
 }
 
+.chip.bad {
+  color: var(--bad);
+  border-color: color-mix(in srgb, var(--bad) 50%, transparent);
+  background: color-mix(in srgb, var(--bad) 10%, transparent);
+}
+
 /* ---------------- forms ---------------- */
 .field {
   display: flex;

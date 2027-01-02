@@ -17,10 +17,16 @@
  * chain has shown it to everyone. What happened is read from the chains each
  * time, each side by itself: a reload loses nothing, and trouble with one chain
  * does not hold up the other.
+ *
+ * Offers that wait for a taker, with coins set aside for them and a place on
+ * the Ordpool board, are in offers.ts. Once one is taken, it is a swap like any
+ * other and lives here.
  */
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { hex } from '@scure/base';
 import { providerFor, utxoProviderFor } from '../chain';
+import { readSetAside } from '../chain/setaside';
+import { demoSecretOf } from '../chain/demo-board';
 import { demoFaucet } from '../chain/demo';
 import { HttpError } from '../chain/http';
 import { DEMO_NFT, demoCredit, demoLock, demoSetLock, demoSetNftOwner } from '../chain/demo-multi';
@@ -32,11 +38,12 @@ import { defaultAddress, hexToBytes, publicKey } from '../core/keys';
 import { CHAINS, type ChainId, type UtxoChainId } from '../core/networks';
 import { nextStep, NO_LOCK, unreadLock, type LockView, type Outcome, type Role, type Step } from '../core/swap/engine';
 import { deployData, evmLockId, isBurnerHtlc, lockCalls, redeemCall, refundCall } from '../core/swap/htlc-evm';
-import { buildRedeem, buildRefund, htlcAddress, suggestedReserve, type HtlcCoin } from '../core/swap/htlc-utxo';
+import { buildRedeem, buildRefund, findHtlcOutput, htlcAddress, suggestedReserve, type HtlcCoin } from '../core/swap/htlc-utxo';
+import { buildSetAsideSpend, setAsideOf } from '../core/swap/setaside';
 import { acceptOffer, decodeOffer, decodeTerms, encodeOffer, encodeTerms, evmLock, hashOfSecret, offerProblem, POLICY, storedOffer, storedTerms, termsMatchOffer, utxoLock, utxoLockValue, type Party, type Side, type SwapItem, type SwapOffer, type SwapTerms } from '../core/swap/terms';
-import { buildLock, type TxPlan } from '../core/tx';
+import { buildLock, type TxPlan, type Utxo } from '../core/tx';
 import { feeRateFor, refresh, requireActive, sendPlan, withKey } from './actions';
-import { adapterOf, ensureProfile, getMulti, markUsed, planEvm, refreshNet, sendEvm, setMulti, waitMined, type EvmPlan } from './multi';
+import { adapterOf, ensureProfile, getMulti, isOpenSwap, markUsed, planEvm, refreshNet, sendEvm, setMulti, waitMined, type EvmPlan } from './multi';
 import { chainData, getState, toast } from './store';
 
 export interface SwapRecord {
@@ -53,8 +60,16 @@ export interface SwapRecord {
   createdAt: number;
   /** What the last look at the chains said. */
   last?: { do: Step['do']; text: string; at: number; outcome?: Outcome; until?: number; side?: Side };
-  /** What this wallet sent for the swap. */
-  txs: { what: 'approve' | 'lock' | 'collect' | 'refund'; net: NetId; id: string; at: number }[];
+  /** What this wallet sent for the swap. 'aside' and 'release': coins set aside for the offer, and brought back untaken. */
+  txs: { what: 'approve' | 'lock' | 'collect' | 'refund' | 'aside' | 'release'; net: NetId; id: string; at: number }[];
+  /**
+   * The coin set aside for an offer of ours (core/swap/setaside.ts), and the
+   * signed transaction that made it, so it can be sent again. `done`: the chain
+   * has shown that it moved on, into the lock or back to the burner.
+   */
+  aside?: HtlcCoin & { raw: string; done?: boolean };
+  /** The Ordpool board: where an offer of ours hangs, or where the one we took was found. */
+  board?: BoardNote;
   /** On a Bitcoin-style chain, the output each lock sits in. `raw` is the signed transaction that made this wallet's own, kept so it can be sent again. */
   coins?: Partial<Record<Side, HtlcCoin & { raw?: string }>>;
   /** The secret, hex, once a chain has shown it to everyone. */
@@ -65,12 +80,33 @@ export interface SwapRecord {
   demo?: boolean;
 }
 
+export interface BoardNote {
+  /** The Ordpool server it is on. */
+  server: string;
+  /** The board's number for the offer. */
+  id?: number;
+  /** Lets whoever has it read the answers and take the offer down, and nothing else. */
+  token?: string;
+  /**
+   * For a maker: 'listed', 'unlisted' (it is not up, and `problem` says why),
+   * 'lost' (it is up, but the code for it never arrived), 'closed'.
+   * For a taker: 'answered', or 'unsent' while the maker does not have the answer.
+   */
+  state: 'listed' | 'unlisted' | 'lost' | 'closed' | 'answered' | 'unsent';
+  /** Unix seconds: when the offer runs out. */
+  until: number;
+  /** Why the board did not do what it was asked, in words. */
+  problem?: string;
+  /** Answers that have come in. */
+  answers?: number;
+}
+
 const now = () => Math.floor(Date.now() / 1000);
 const isDemo = () => getState().settings.demo;
 type Seen = LockView & { coin?: HtlcCoin };
 /** Swaps this wallet is working on at this moment. One job at a time for each: two ticks must never collect twice. */
 const busy = new Map<string, { locking: boolean; over: Promise<unknown> }>();
-async function alone<T>(id: string, locking: boolean, job: () => Promise<T>): Promise<T> {
+export async function alone<T>(id: string, locking: boolean, job: () => Promise<T>): Promise<T> {
   const running = job();
   busy.set(id, { locking, over: running.catch(() => undefined) });
   try {
@@ -82,12 +118,14 @@ async function alone<T>(id: string, locking: boolean, job: () => Promise<T>): Pr
 /** How long one chain may take before the other side goes ahead without it. */
 const PATIENCE = 30_000;
 /** How long something sent may wait for a block before it counts as gone. */
-const IN_FLIGHT = 15 * 60_000;
+export const IN_FLIGHT = 15 * 60_000;
 
 /** A broadcast that failed without the network saying no: the transaction may well be out there. */
-const maybeSent = (e: unknown) => e instanceof HttpError && (e.status === 0 || e.status === 408 || e.status >= 500);
+export const maybeSent = (e: unknown) => e instanceof HttpError && (e.status === 0 || e.status === 408 || e.status >= 500);
 
-const patch = (id: string, p: Partial<SwapRecord> | ((r: SwapRecord) => Partial<SwapRecord>)) => setMulti((s) => ({ swaps: s.swaps.map((r) => (r.id === id ? { ...r, ...(typeof p === 'function' ? p(r) : p) } : r)) }));
+export const patch = (id: string, p: Partial<SwapRecord> | ((r: SwapRecord) => Partial<SwapRecord>)) => setMulti((s) => ({ swaps: s.swaps.map((r) => (r.id === id ? { ...r, ...(typeof p === 'function' ? p(r) : p) } : r)) }));
+/** Puts a new swap on top. The list is kept short, but one that is still open never falls off the end. */
+export const addSwap = (record: SwapRecord) => setMulti((s) => ({ swaps: [record, ...s.swaps].filter((r, i) => i < 60 || isOpenSwap(r)) }));
 export const swapById = (id: string): SwapRecord | undefined => getMulti().swaps.find((r) => r.id === id);
 export const termsOf = (r: SwapRecord): SwapTerms | null => (r.terms ? storedTerms(r.terms) : null);
 export const offerOf = (r: SwapRecord): SwapOffer => storedOffer(r.offer);
@@ -162,9 +200,18 @@ export async function wantedInscription(chain: ChainId, id: string): Promise<Swa
   return { kind: 'inscription', net: chain, id: d.id, coin: { txid: d.location.txid, vout: d.location.vout, value: d.outputValue }, reserve: suggestedReserve(chain, feeRateFor(chain)) };
 }
 
-export async function makeOffer(input: { give: SwapItem; want: SwapItem; takerWindow?: number; gap?: number; validFor?: number }): Promise<SwapRecord> {
+export interface OfferInput {
+  give: SwapItem;
+  want: SwapItem;
+  takerWindow?: number;
+  gap?: number;
+  /** Seconds the offer stays open. */
+  validFor?: number;
+}
+
+/** Works out an offer of the active burner. Nothing is stored or sent. */
+export async function draftOffer(input: OfferInput, nonce: Uint8Array): Promise<SwapOffer> {
   const account = requireActive();
-  const nonce = randomBytes(16);
   const hash = await withKey(account.id, ({ priv }) => hashOfSecret(deriveSwapSecret(priv, nonce)));
   const offer: SwapOffer = {
     v: 1,
@@ -180,8 +227,15 @@ export async function makeOffer(input: { give: SwapItem; want: SwapItem; takerWi
   const problem = offerProblem(offer, now());
   if (problem) throw new Error(problem);
   if (!isDemo()) await checkLockable(account.id, [input.give, input.want]);
-  const record: SwapRecord = { id: hash, accountId: account.id, role: 'maker', offer: encodeOffer(offer), nonce: hex.encode(nonce), createdAt: Date.now(), txs: [], ...(isDemo() ? { demo: true } : {}) };
-  setMulti((s) => ({ swaps: [record, ...s.swaps].slice(0, 60) }));
+  return offer;
+}
+
+/** An open offer: nothing is set aside and nothing is locked. It goes to somebody as a link, or on the board (offers.ts). */
+export async function makeOffer(input: OfferInput): Promise<SwapRecord> {
+  const nonce = randomBytes(16);
+  const offer = await draftOffer(input, nonce);
+  const record: SwapRecord = { id: offer.hash, accountId: requireActive().id, role: 'maker', offer: encodeOffer(offer), nonce: hex.encode(nonce), createdAt: Date.now(), txs: [], ...(isDemo() ? { demo: true } : {}) };
+  addSwap(record);
   if (isDemo()) setTimeout(() => demoAccept(record.id), 1400);
   return record;
 }
@@ -191,15 +245,19 @@ export const readOffer = (text: string): SwapOffer => decodeOffer(text, now());
 
 /** Accepts an offer with the active burner. The terms in the result go back to the maker. */
 export async function acceptSwap(offerText: string): Promise<SwapRecord> {
-  if (isDemo()) throw new Error('In the demo, make an offer and a made-up person takes it.');
   const account = requireActive();
   const offer = readOffer(offerText);
+  // The demo plays the other side itself, and only for the offers it made up.
+  if (isDemo() && !demoSecretOf(offer.hash)) throw new Error('In the demo, make an offer and a made-up person takes it, or take one from the board.');
+  if (isDemo() && offer.want.net !== 'bsty' && offer.want.net !== 'btc') throw new Error(`The demo does not send on ${NETS[offer.want.net].name}. Take an offer that asks for BSTY instead.`);
   if (swapById(offer.hash)) throw new Error('This offer is already one of your swaps.');
   const taker: Party = { give: await identity(account.id, offer.give.net), want: await identity(account.id, offer.want.net) };
   const terms = acceptOffer(offer, taker, now());
-  await checkLockable(account.id, [offer.give, offer.want]);
-  const record: SwapRecord = { id: offer.hash, accountId: account.id, role: 'taker', offer: offerText.trim(), terms: encodeTerms(terms), createdAt: Date.now(), txs: [] };
-  setMulti((s) => ({ swaps: [record, ...s.swaps].slice(0, 60) }));
+  if (!isDemo()) await checkLockable(account.id, [offer.give, offer.want]);
+  const record: SwapRecord = { id: offer.hash, accountId: account.id, role: 'taker', offer: offerText.trim(), terms: encodeTerms(terms), createdAt: Date.now(), txs: [], ...(isDemo() ? { demo: true } : {}) };
+  addSwap(record);
+  // The made-up maker locks first, like a real one.
+  if (isDemo()) setTimeout(() => demoSetLock(record.id, 'give', OPEN), 2600);
   return record;
 }
 
@@ -215,12 +273,15 @@ export function adoptTerms(text: string): SwapRecord {
 }
 
 export function forgetSwap(id: string): void {
+  const r = swapById(id);
+  // Without its record nobody finds what it has out on a chain.
+  if (r && isOpenSwap(r)) throw new Error('This still has coins out. Let it end, or take them back, before you remove it.');
   setMulti((s) => ({ swaps: s.swaps.filter((r) => r.id !== id) }));
 }
 
-/** Swaps of a burner that still have something locked or still need this wallet to act. */
+/** Swaps of a burner that still have something locked or set aside. */
 export function openSwaps(accountId: string | null): SwapRecord[] {
-  return getMulti().swaps.filter((r) => r.accountId === accountId && r.last?.do !== 'stop' && r.txs.some((t) => t.what === 'lock'));
+  return getMulti().swaps.filter((r) => r.accountId === accountId && isOpenSwap(r));
 }
 
 /* ---------------- looking ---------------- */
@@ -240,8 +301,23 @@ async function readSide(record: SwapRecord, terms: SwapTerms, side: Side): Promi
   }
 }
 
+/**
+ * The coins that stood behind an offer went into somebody else's lock, or back
+ * to the maker. Then there is no point in waiting hours for a lock that cannot
+ * come. Asked only while this wallet has nothing locked.
+ */
+const askedAt = new Map<string, number>();
+async function wentElsewhere(terms: SwapTerms): Promise<boolean> {
+  const { net } = terms.give;
+  // Once a minute is enough: nothing hangs on it but somebody's patience.
+  if (!terms.setAside || !isUtxo(net) || Math.abs(Date.now() - (askedAt.get(terms.hash) ?? 0)) < 60_000) return false;
+  askedAt.set(terms.hash, Date.now());
+  const seen = await readSetAside(utxoProviderFor(net), setAsideOf(terms), terms.setAside);
+  return seen.state === 'spent' && seen.confirmations > 0 && !!seen.by && !findHtlcOutput(seen.by, utxoLock(terms, 'give'));
+}
+
 const mySide = (r: SwapRecord): Side => (r.role === 'maker' ? 'give' : 'want');
-const lastSent = (r: SwapRecord, what: SwapRecord['txs'][number]['what']) => [...r.txs].reverse().find((t) => t.what === what);
+export const lastSent = (r: SwapRecord, what: SwapRecord['txs'][number]['what']) => [...r.txs].reverse().find((t) => t.what === what);
 
 /** Reads both locks and asks the engine what to do. Returns null while an offer has no taker yet. */
 export async function look(id: string): Promise<{ step: Step; view: { give: Seen; want: Seen } } | null> {
@@ -262,6 +338,9 @@ export async function look(id: string): Promise<{ step: Step; view: { give: Seen
   if (!record.demo && (step.do === 'lock' || (step.do === 'stop' && step.outcome === 'expired'))) {
     const text = await missingLock(record, terms, step.do === 'lock');
     if (text) step = { do: 'wait', text };
+  }
+  if (!record.demo && record.role === 'taker' && step.do === 'wait' && give.state === 'none' && !lastSent(record, 'lock') && (await wentElsewhere(terms))) {
+    step = { do: 'stop', outcome: 'expired', text: 'The maker went with somebody else, or took the coins back. Nothing of yours was locked.' };
   }
   const moving = step.do === 'redeem' || step.do === 'refund';
   patch(id, (r) => ({
@@ -322,6 +401,18 @@ async function stillToLock(id: string): Promise<void> {
   if (seen?.step.do !== 'lock') throw new Error(seen?.step.text ?? 'This swap has not been accepted yet.');
 }
 
+/** The coins a burner can spend on a Bitcoin-style chain right now, and what a signer needs with them. */
+export async function coinsOn(accountId: string, chain: UtxoChainId): Promise<{ utxos: Utxo[]; feeRate: number; getRawTx: (txid: string) => Promise<string> }> {
+  if (chain === 'bsty' || chain === 'btc') {
+    // The home chains read their coins through the main store, with pending change and pledges already accounted for.
+    await refresh(accountId, [chain]);
+    return { utxos: chainData(getState(), accountId, chain).utxos, feeRate: feeRateFor(chain, 'normal', accountId), getRawTx: providerFor(chain).getRawTx };
+  }
+  const draft = await adapterOf(chain, accountId).buildUnsignedTx((await ensureProfile(accountId))[chain], { kind: 'coin', to: '', amount: 0n });
+  if (draft.family !== 'utxo') throw new Error('Unexpected kind of network.');
+  return draft;
+}
+
 /** Builds and signs this wallet's lock so it can be shown in full. Nothing is sent. */
 export async function prepareLock(id: string): Promise<LockPreview> {
   const record = swapById(id);
@@ -335,18 +426,14 @@ export async function prepareLock(id: string): Promise<LockPreview> {
     const chain = item.net;
     const h = utxoLock(terms, side);
     const { value } = utxoLockValue(item);
-    let utxos, feeRate: number, getRawTx: (txid: string) => Promise<string>;
-    if (chain === 'bsty' || chain === 'btc') {
-      // The home chains read their coins through the main store, with pending change and pledges already accounted for.
-      await refresh(record.accountId, [chain]);
-      utxos = chainData(getState(), record.accountId, chain).utxos;
-      feeRate = feeRateFor(chain, 'normal', record.accountId);
-      getRawTx = providerFor(chain).getRawTx;
-    } else {
-      const draft = await adapterOf(chain, record.accountId).buildUnsignedTx((await ensureProfile(record.accountId))[chain], { kind: 'coin', to: '', amount: 0n });
-      if (draft.family !== 'utxo') throw new Error('Unexpected kind of network.');
-      ({ utxos, feeRate, getRawTx } = draft);
+    if (record.aside) {
+      // Coins set aside for this offer are the only ones its lock is ever made from. One coin, one lock.
+      const { aside } = record;
+      const feeRate = Math.max(CHAINS[chain].minFeeRate, (await utxoProviderFor(chain).getFees()).normal);
+      const plan = await withKey(record.accountId, (key) => buildSetAsideSpend({ from: setAsideOf(offerOf(record)), coin: aside, key, feeRate, lock: { to: htlcAddress(h), amount: value } }));
+      return { kind: 'utxo', id, side, chain, plan };
     }
+    const { utxos, feeRate, getRawTx } = await coinsOn(record.accountId, chain);
     const carry = item.kind === 'inscription' ? utxos.find((u) => u.txid === item.coin.txid && u.vout === item.coin.vout) : undefined;
     if (item.kind === 'inscription' && !carry) throw new Error('The coin that carries the inscription is no longer in this burner.');
     const plan = await withKey(record.accountId, (key) => buildLock({ chain, key, utxos, to: htlcAddress(h), amount: item.kind === 'inscription' ? item.reserve : value, carry, feeRate, getRawTx }));
@@ -558,7 +645,10 @@ function demoAfterLock(record: SwapRecord, terms: SwapTerms, side: Side): void {
   if (item.kind === 'token') demoCredit(item.net, me[item.net], assetsOn(item.net).find((a) => a.contract?.toLowerCase() === item.contract.toLowerCase())?.id ?? '', -item.amount);
   if (item.kind === 'nft') demoSetNftOwner(item.tokenId, 'locked');
   demoSetLock(record.id, side, OPEN);
-  setTimeout(() => demoSetLock(record.id, side === 'give' ? 'want' : 'give', OPEN), 2600);
+  // A made-up taker follows with their own lock. A made-up maker has locked already, and collects, which shows the secret.
+  const secret = demoSecretOf(record.id);
+  if (record.role === 'taker' && secret) setTimeout(() => demoSetLock(record.id, 'want', { state: 'redeemed', ok: true, confirmations: 1, secret }), 2600);
+  else setTimeout(() => demoSetLock(record.id, side === 'give' ? 'want' : 'give', OPEN), 2600);
 }
 
 function demoAct(record: SwapRecord, terms: SwapTerms, what: 'redeem' | 'refund', side: Side, secret: Uint8Array | null | undefined): string {

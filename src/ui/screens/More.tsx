@@ -11,7 +11,7 @@ export function More({ onPalette }: { onPalette: () => void }) {
   const live = sessions.filter((s) => s.accountId === activeId && sessionActive(s)).length;
   const items: [string, string, typeof Flame, string, string?][] = [
     ['/assets', 'All networks', Globe, 'Litecoin, Dogecoin, Ethereum, Solana and the rest: one burner, an address on each'],
-    ['/swap', 'Swap', ArrowLeftRight, 'Trade across chains with one other person and nobody in the middle'],
+    ['/swap', 'Swap', ArrowLeftRight, 'BSTY for LTC, DOGE, BTC and more, with one other person and nobody in the middle'],
     ['/market', 'Market', Store, 'Buy and sell GlobalBoost Ordinals, wallet to wallet'],
     ['/activity', 'Activity', ListOrdered, 'Everything this burner did on GlobalBoost and Bitcoin'],
     ['/pools', 'Pools', Droplets, 'Fund one goal together, all or nothing'],

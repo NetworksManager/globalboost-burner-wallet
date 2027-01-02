@@ -5,7 +5,7 @@ import { addressesFor, hexToBytes, type KeyAddresses } from '../core/keys';
 import { privacyStatus, type PrivacyStatus } from '../core/privacy';
 import { CHAIN_IDS, type ChainId } from '../core/networks';
 import { totalsOf, type Totals } from '../state/actions';
-import { exposureOf, useMulti } from '../state/multi';
+import { exposureOf, listedSwaps, useMulti } from '../state/multi';
 import { activeAccount, chainData, isOnBoard, useStore, type Account, type ChainData } from '../state/store';
 
 export function useAccount(): Account | null {
@@ -36,7 +36,8 @@ export function useHeat(accountId?: string): Heat {
   const events = useStore((s) => s.events);
   const safe = useStore((s) => s.settings.safeLine);
   // The other networks warm a burner the same way: every send and swap step, and any balance over its own safe line.
-  const offers = useStore((s) => s.listings.filter((l) => isOnBoard(s, l, id)).length);
+  const onMarket = useStore((s) => s.listings.filter((l) => isOnBoard(s, l, id)).length);
+  const offers = onMarket + useMulti((s) => listedSwaps(s, id));
   const used = useMulti((s) => (id ? s.used[id] : undefined));
   const elsewhere = useMulti((s) => exposureOf(s, id));
   return useMemo(() => {
@@ -57,6 +58,7 @@ export function useHeat(accountId?: string): Heat {
 /** Who can see what at this moment. */
 export function usePrivacy(): PrivacyStatus {
   const s = useStore((x) => x);
+  const swapOffers = useMulti((m) => listedSwaps(m));
   return useMemo(() => {
     const mine = s.held.filter((h) => h.role !== 'carried').length;
     return privacyStatus({
@@ -64,8 +66,8 @@ export function usePrivacy(): PrivacyStatus {
       met: new Set(Object.values(s.nearby.people).flatMap((p) => p.key ?? [])).size,
       held: mine, waiting: s.pending.filter((p) => p.accountId === s.activeId && !p.held).length,
       history: !!(s.activeId && (s.data[s.activeId]?.bsty?.history.length || s.data[s.activeId]?.btc?.history.length)),
-      offers: s.listings.filter((l) => isOnBoard(s, l)).length,
+      offers: s.listings.filter((l) => isOnBoard(s, l)).length + swapOffers,
       far: s.settings.nearby.far, demo: s.settings.demo,
     });
-  }, [s.settings, s.online, s.pretendOffline, s.nearby, s.held, s.pending, s.listings, s.data, s.activeId]);
+  }, [s.settings, s.online, s.pretendOffline, s.nearby, s.held, s.pending, s.listings, s.data, s.activeId, swapOffers]);
 }

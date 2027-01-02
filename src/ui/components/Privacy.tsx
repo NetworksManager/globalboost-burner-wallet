@@ -113,7 +113,7 @@ export function LocalMode({ compact }: { compact?: boolean }) {
           action={held ? `Go online and send ${held === 1 ? 'it' : 'them'}` : 'Go online'}
         >
           {held > 0 && <Banner kind="warn"><b>{held} signed payment{held === 1 ? '' : 's'} will be sent.</b> {held === 1 ? 'It becomes' : 'They become'} public and cannot be taken back.</Banner>}
-          <p className="muted small">Your Ordpool and Bitcoin servers will see this device's internet address and which burner addresses it asks about. Local mode stays off until you switch it on again.</p>
+          <p className="muted small">Your Ordpool, Bitcoin, Litecoin and Dogecoin servers will see this device's internet address and which burner addresses it asks about. Local mode stays off until you switch it on again.</p>
         </GoOnline>
       )}
     </section>

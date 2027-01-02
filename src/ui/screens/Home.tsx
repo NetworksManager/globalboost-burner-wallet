@@ -1,11 +1,12 @@
-/** Home: the burner's coin and heat, both balances against their safe line, and the main actions. */
-import { useState } from 'react';
-import { ArrowDownLeft, ArrowUpRight, ChevronRight, Flame, HandCoins, ImagePlus, Plus, Radio, RefreshCw, ShieldCheck } from 'lucide-react';
+/** Home: the burner's coin and heat, the four balances of the Bitcoin family against their safe lines, and the main actions. */
+import { useEffect, useState } from 'react';
+import { ArrowDownLeft, ArrowLeftRight, ArrowUpRight, ChevronRight, Flame, HandCoins, ImagePlus, Plus, Radio, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { HistoryItem } from '../../chain/types';
 import { formatCoin, glanceDecimals, shortAddr, timeAgo } from '../../core/format';
-import { CHAINS, type ChainId } from '../../core/networks';
+import { CHAINS, type ChainId, type UtxoChainId } from '../../core/networks';
 import { lifeOf, SETTLEMENT, settlementOf } from '../../core/privacy';
 import { createBurner, refresh, updateSettings } from '../../state/actions';
+import { balanceOf, isOpenSwap, isSetAside, refreshNet, useMulti, type AltChain } from '../../state/multi';
 import { useStore } from '../../state/store';
 import { Coin, heatColor } from '../components/Coin';
 import { InscriptionArt, InscriptionThumb } from '../components/Media';
@@ -15,11 +16,9 @@ import { haptic } from '../haptics';
 import { useAccount, useChain, useHeat, useTotals } from '../hooks';
 import { go } from '../router';
 
-/** Balance against the "safe to leave" line: cool up to the line, ember past it. */
-function SafeMeter({ chain, total }: { chain: ChainId; total: number }) {
-  const safe = useStore((s) => s.settings.safeLine[chain]);
+/** Balance against the "safe to leave" line: cool up to the line, ember past it. `onOver` is where the surplus can be moved out. */
+function SafeMeter({ chain, total, safe, onOver }: { chain: UtxoChainId; total: number; safe: number; onOver: (over: number) => void }) {
   const privacy = useStore((s) => s.settings.privacy);
-  const cold = useStore((s) => s.settings.cold[chain]);
   if (safe <= 0) return null;
   const over = Math.max(0, total - safe);
   // The line sits at 62% of the bar; past it the bar keeps growing, squeezed toward the end.
@@ -40,7 +39,7 @@ function SafeMeter({ chain, total }: { chain: ChainId; total: number }) {
           Safe to leave {privacy ? '••••' : formatCoin(safe)}
         </span>
         {over > 0 ? (
-          <button className="linkbtn" style={{ color: 'var(--ember)' }} onClick={() => go(cold ? `/send?c=${chain}&to=${cold}&a=${formatCoin(over, { group: false })}&cold=1` : '/burn')}>
+          <button className="linkbtn" style={{ color: 'var(--ember)' }} onClick={() => onOver(over)}>
             {privacy ? 'Over the line, move it out' : `Move ${formatCoin(over, { max: glanceDecimals(over) })} out`}
           </button>
         ) : (
@@ -54,6 +53,8 @@ function SafeMeter({ chain, total }: { chain: ChainId; total: number }) {
 function Balance({ chain, lead }: { chain: ChainId; lead?: boolean }) {
   const t = useTotals(chain);
   const d = useChain(chain);
+  const safe = useStore((s) => s.settings.safeLine[chain]);
+  const cold = useStore((s) => s.settings.cold[chain]);
   const loadingFirst = d.updatedAt === 0 && d.loading;
   return (
     <div className="bal">
@@ -69,9 +70,54 @@ function Balance({ chain, lead }: { chain: ChainId; lead?: boolean }) {
           {t.pending !== 0 ? 'Confirming' : d.error ? 'Offline' : ''}
         </span>
       </div>
-      <SafeMeter chain={chain} total={t.total} />
+      <SafeMeter chain={chain} total={t.total} safe={safe} onOver={(over) => go(cold ? `/send?c=${chain}&to=${cold}&a=${formatCoin(over, { group: false })}&cold=1` : '/burn')} />
       {d.error && d.updatedAt === 0 && <div className="small" style={{ color: 'var(--bad)', marginTop: 6 }}>{d.error}</div>}
     </div>
+  );
+}
+
+/** How often the home screen asks the Litecoin and Dogecoin servers again. They are free and shared. */
+const ALT_EVERY = 120_000;
+
+/** Litecoin and Dogecoin, next to the home pair. Their details, and sending, are on their own page. */
+function AltBalance({ chain }: { chain: AltChain }) {
+  const id = useStore((s) => s.activeId);
+  const units = useMulti((s) => balanceOf(s, id, chain));
+  const error = useMulti((s) => s.errors[`${id}:${chain}`]);
+  // Only a line the owner has drawn for this coin counts. There is none by default.
+  const safe = useMulti((s) => Number(s.safe[chain] ?? 0));
+  const total = Number(units ?? 0n);
+  return (
+    <div className="bal">
+      <button className="row between" style={{ alignItems: 'baseline', width: '100%', textAlign: 'left' }} onClick={() => go(`/assets/${chain}`)} aria-label={`${CHAINS[chain].name}: open`}>
+        <span className="row tight" style={{ alignItems: 'baseline', flexWrap: 'wrap' }}>
+          <span className={`num mid ${units === null && !error ? 'skeleton' : ''}`}>{units === null && error ? '?' : <Amount units={total} glance />}</span>
+          <span className="ticker">{CHAINS[chain].ticker}</span>
+        </span>
+        <span className="small faint row tight" style={{ whiteSpace: 'nowrap' }}>{error ? (units === null ? 'Could not load' : 'Offline') : ''}<ChevronRight size={16} /></span>
+      </button>
+      <SafeMeter chain={chain} total={total} safe={safe} onOver={() => go(`/assets/${chain}`)} />
+    </div>
+  );
+}
+
+/** Offers and swaps with coins out of the burner: why the balance is lower than it was. */
+function SwapRow() {
+  const id = useStore((s) => s.activeId);
+  const demo = useStore((s) => s.settings.demo);
+  const waiting = useMulti((s) => s.swaps.filter((r) => r.accountId === id && !!r.demo === demo && isOpenSwap(r) && isSetAside(r) && !r.terms).length);
+  const locked = useMulti((s) => s.swaps.filter((r) => r.accountId === id && !!r.demo === demo && isOpenSwap(r)).length) - waiting;
+  if (waiting + locked === 0) return null;
+  const parts = [waiting > 0 && `${waiting} offer${waiting === 1 ? '' : 's'} waiting for a taker`, locked > 0 && `${locked} swap${locked === 1 ? '' : 's'} under way`].filter(Boolean);
+  return (
+    <button className="way" onClick={() => go('/swap')}>
+      <span className="ico"><ArrowLeftRight size={22} /></span>
+      <span className="grow">
+        <b>{parts.join(', ')}</b>
+        <span className="small muted">The coins in {waiting + locked === 1 ? 'it' : 'them'} are not in the balance above</span>
+      </span>
+      <ChevronRight size={18} className="faint" />
+    </button>
   );
 }
 
@@ -80,8 +126,10 @@ function HeatSheet({ onClose }: { onClose: () => void }) {
   const heat = useHeat();
   const bsty = useTotals('bsty');
   const btc = useTotals('btc');
+  const id = useStore((s) => s.activeId);
+  const alt = useMulti((s) => (balanceOf(s, id, 'ltc') ?? 0n) + (balanceOf(s, id, 'doge') ?? 0n) > 0n);
   const used = useChain('bsty').history.length + useChain('btc').history.length > 0;
-  const life = lifeOf({ used, empty: bsty.total + btc.total === 0, heat: heat.level });
+  const life = lifeOf({ used, empty: bsty.total + btc.total === 0 && !alt, heat: heat.level });
   return (
     <Sheet title="Heat" onClose={onClose}>
       <div className="stack">
@@ -175,6 +223,15 @@ export function Home() {
   const onboarded = useStore((s) => s.settings.onboarded);
   const hasPin = useStore((s) => s.hasPin);
   const [heatOpen, setHeatOpen] = useState(false);
+  const id = account?.id;
+  const local = useStore((s) => s.settings.localOnly);
+  const loadAlt = () => void (id && Promise.all([refreshNet(id, 'ltc'), refreshNet(id, 'doge')]));
+  useEffect(() => {
+    if (!id || local) return;
+    loadAlt();
+    const timer = setInterval(() => document.visibilityState === 'visible' && loadAlt(), ALT_EVERY);
+    return () => clearInterval(timer);
+  }, [id, demo, local]);
   if (!account) return null;
   const recent = [...bsty.history, ...btc.history].sort((a, b) => Number(a.confirmed) - Number(b.confirmed) || (b.time ?? 0) - (a.time ?? 0)).slice(0, 5);
   const loading = bsty.loading || btc.loading;
@@ -205,7 +262,10 @@ export function Home() {
           <div style={{ marginTop: 'var(--s-3)' }}>
             <Balance chain="bsty" lead />
             <Balance chain="btc" />
+            <AltBalance chain="ltc" />
+            <AltBalance chain="doge" />
           </div>
+          <button className="btn sm quiet" style={{ marginTop: 2, marginLeft: -8 }} onClick={() => go('/assets')}>All networks <ChevronRight size={16} /></button>
 
           <div className="actions">
             <button className="action lead" onClick={() => (haptic('tap'), go('/send'))}><span className="ico"><ArrowUpRight size={22} /></span>Send</button>
@@ -216,6 +276,7 @@ export function Home() {
         </section>
 
         {onboarded && <HeatNote />}
+        <SwapRow />
         <NearbyRow />
         <PrivacyRow />
         {status?.note && <Banner kind="warn">{status.note}</Banner>}
@@ -264,7 +325,7 @@ export function Home() {
         <div className="section-head">
           <h2 className="h2">Latest activity</h2>
           <span className="row tight">
-            <button className="iconbtn" onClick={() => void refresh(undefined, undefined, { force: true })} aria-label="Refresh">{loading ? <Spinner /> : <RefreshCw size={18} />}</button>
+            <button className="iconbtn" onClick={() => (void refresh(undefined, undefined, { force: true }), loadAlt())} aria-label="Refresh">{loading ? <Spinner /> : <RefreshCw size={18} />}</button>
             <button className="btn sm quiet" onClick={() => go('/activity')}>All <ChevronRight size={16} /></button>
           </span>
         </div>

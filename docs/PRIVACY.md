@@ -16,7 +16,7 @@ says how those ideas apply to a wallet you carry into a crowd, what is built, wh
 |---|---|---|
 | A random number is the account | A burner is made on the first visit, with nothing asked. The first screen says that it is temporary and shows its four stations: light, use, sweep, burn. | Ready while the queue moves. Nothing to sign up for. |
 | A kill switch that holds | **Local mode.** While it is on, no request leaves the wallet, whatever is opened. It stays on after a restart. | Pay and be paid across the table without the venue Wi-Fi or a server learning anything. |
-| No surprises | Every button that sends something says so above it: *goes online now*, or *stays on this device*. The market is closed until you open it, on every visit. | You know the moment something becomes public, before it does. |
+| No surprises | Every button that sends something says so above it: *goes online now*, or *stays on this device*. The market and the swap board are closed until you open them, on every visit. | You know the moment something becomes public, before it does. |
 | One product, few settings | Selling is what, price, hold. Pay-from and receive addresses are filled in. | Works with one hand. |
 | Clear status | One row on the home screen: *Local only*, *Online*, or *Online, with an offer in public*. Each payment is *In hand*, *Going online* or *Settled*. | "Did it go through?" has an answer in words. |
 | Protects people who do not read | A hot burner asks to be swept. A burner with an open offer cannot be burned without a warning. A dearer offer cannot be undercut by your own older one. | The usual mistakes are caught. |
@@ -66,6 +66,10 @@ Heat measures how exposed a burner is, from how recently and how often it was us
 
 - **Ordpool sees who asks.** Your internet address and the burner addresses you ask about arrive together. The wallet
   cannot hide that. In the deployment that ships with Ordpool GlobalBoost, the web server also writes an access log.
+- **Opening the home screen asks four chains.** It shows BSTY, BTC, LTC and DOGE, so a Litecoin and a Dogecoin server learn
+  this burner's address and your internet address each time, where before they did only under *All networks*. All four
+  addresses come from one key. Local mode stops it, and Settings can name servers of your own.
+- **An offer on the swap board is public**, with the burner's public key in it, and coins set aside for it are on a chain.
 - **People you meet learn your address**, and with it what the burner holds.
 - **Every chain is public.** Sweeping an old burner into a new one links them.
 - **Your GlobalBoost and Bitcoin Taproot addresses match.** They hold the same 32 bytes behind `gb1p` and `bc1p`, so whoever

@@ -131,6 +131,7 @@ family gets a key derived from it, separate from the rest. Backups did not chang
 | **What** | Trade with one other person across two chains: BSTY for ETH, Dogecoin for USDT, a GlobalBoost inscription for an Ethereum NFT. |
 | **How** | You each lock your side on your own chain. One secret opens both locks. Either both sides get what they agreed, or both get their own back after a set time. No custodian, no order book, no server. |
 | **Making one** | Create an offer and send it as a link or a QR code. The other person takes it and sends an answer back. From then on everything is read from the two chains: a closed tab loses nothing. |
+| **Finding somebody** | For BSTY against LTC, DOGE or BTC, hold once to **set your coins aside and list the offer** on the [Ordpool board](https://ordpool.globalboost.ai/swap). Anybody can check that the coins are there. When somebody takes it, your wallet locks for them by itself while it is open. Untaken, the coins come back. Offers of others are in the wallet too, to take in one tap. |
 | **Preview first** | Your lock is built and signed, then shown in full next to both sides of the swap and both refund times. Holding the button sends exactly that. |
 | **Inscriptions stay whole** | An inscription goes into the lock first in and first out, with a reserve behind it that pays for moving it on. It keeps its position from your coin, through the lock, to whoever ends up with it. |
 | **NFTs** | Locked in one transaction, with no approval left behind. |
@@ -149,6 +150,11 @@ Liquality did them years ago, and the design here stands on theirs.
 - **Being away can cost you.** If you took an offer and the other side has collected, your wallet must be opened again
   before their refund time (twelve hours by default) to collect yours. The app shows the time. Nothing can press the
   button for a browser that is closed.
+- **Set aside is not locked.** A lock has to name the person who may open it, so it can only be made once somebody has
+  taken the offer. Until then the maker can take the coins back. Nobody has to trust that: a taker's coins move only after a
+  real lock, made for them, is on the chain and confirmed.
+  [Why it cannot be otherwise](docs/UNIVERSAL.md#offers-that-wait-for-a-taker).
+- **A listed offer needs you to look in** at least every nine hours, or whoever took it gives up waiting.
 - **Both locks carry the same hash**, so anybody can match the two halves of a swap across the two chains.
 - **Monero and shielded Zcash cannot be swapped this way.** They have no scripts. What it would take is written down
   in the same document.

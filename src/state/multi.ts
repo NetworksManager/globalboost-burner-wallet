@@ -137,7 +137,14 @@ export function flushMulti(): void {
 if (typeof window !== 'undefined') {
   window.addEventListener?.('storage', (e) => {
     const theirs = e.key === KEY ? storedSwaps(e.newValue ?? undefined) : null;
-    if (theirs) setMulti((s) => ({ swaps: mergeSwaps(theirs, s.swaps, Date.now() - 5000) }));
+    if (!theirs) return;
+    const mine = new Map(state.swaps.map((r) => [r.id, r]));
+    const merged = mergeSwaps(theirs, state.swaps, Date.now() - 5000).map((r) => {
+      const own = mine.get(r.id);
+      return own && progress(own) >= progress(r) ? own : r;
+    });
+    // Only news is taken over. Taking over everything would be saved, which the other tab hears of, and so on for ever.
+    if (merged.length !== state.swaps.length || merged.some((r) => mine.get(r.id) !== r)) setMulti({ swaps: merged });
   });
 }
 

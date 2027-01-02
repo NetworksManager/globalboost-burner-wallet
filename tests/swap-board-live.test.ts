@@ -634,6 +634,15 @@ describe('two tabs of one wallet', () => {
     expect(multi.getMulti().swaps[0]).toMatchObject({ terms: 't', txs: [lock] });
     window.dispatchEvent(Object.assign(new Event('storage'), { key: 'gbb:multi', newValue: '{broken' }));
     expect(multi.getMulti().swaps).toHaveLength(1);
+    // What is no news changes nothing, so nothing is saved and the two do not keep each other busy.
+    const before = multi.getMulti();
+    const older = JSON.stringify({ balances: { x: {} }, swaps: [base({ aside, last: { do: 'wait', text: 'seen later', at: 9 } })] });
+    for (const newValue of [theirs, older]) window.dispatchEvent(Object.assign(new Event('storage'), { key: 'gbb:multi', newValue }));
+    expect(multi.getMulti()).toBe(before);
+    // One that the other tab removed goes here too.
+    multi.setMulti({ swaps: [base({})] });
+    window.dispatchEvent(Object.assign(new Event('storage'), { key: 'gbb:multi', newValue: '{"swaps":[]}' }));
+    expect(multi.getMulti().swaps).toEqual([]);
     multi.setMulti({ swaps: [] });
   });
 

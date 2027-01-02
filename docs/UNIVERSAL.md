@@ -206,6 +206,107 @@ history, they are counted from the block in which this wallet first saw the lock
 Before either side locks, the terms are checked (`termsProblem`), and the maker checks that the answer is its own offer
 with nothing changed but the taker's keys and the times (`termsMatchOffer`).
 
+### Offers that wait for a taker
+
+A link is fine when you know who to send it to. To be found by somebody you do not know, an offer hangs on the **swap
+board of Ordpool** (`ordpool.globalboost.ai/swap`), which lists BSTY against LTC, DOGE and BTC. Anybody can look there,
+in the wallet (*Swap*, *Find one on the Ordpool board*) or on the website, and take one. There are two kinds:
+
+| | Open offer | Offer with coins set aside |
+|---|---|---|
+| **Before anybody takes it** | Nothing is on a chain. | The maker's coins sit in an output of their own, made for this offer. Anybody can check that they are there. |
+| **What the maker does** | Creates it. Sends it as a link, or taps *List it on Ordpool*. When it is taken: reviews the lock and holds. | One hold: *set aside and list*. When it is taken, the wallet locks by itself. |
+| **When nobody takes it** | It runs out. | The coins come back by themselves when it runs out, or whenever the maker wants them. |
+| **Badge** | *Open offer* | *Coins set aside*, in green |
+
+```
+  maker                                       Ordpool board                                taker
+    │  one hold: sets GIVE aside on chain A        │                                          │
+    ├── offer, with the coin it names ────────────►│                                          │
+    │                                              │◄──────────────── browses ────────────────┤
+    │                                              │       checks that coin on chain A itself  │
+    │                                              │◄──────────── answer: their keys ─────────┤
+    ├── reads the answers with its manage code ───►│                                          │
+    │  checks that the taker holds WANT            │                                          │
+    │  moves the set-aside coin into the lock: "to this taker with s, or back to me after T2" │
+    │                                              │            from here on, a swap as above: │
+    │                                              │            lock seen, confirmed, then theirs
+```
+
+**Why the coins are set aside and not locked.** The obvious wish is to lock first and find a taker later. It cannot be
+done safely, here or with any two-lock swap. A lock names who may open it with the secret, and before somebody has taken
+the offer there is nobody to name. A lock without a name, or with the maker's own, opens with the secret alone, and the
+maker is the one who knows the secret: they could collect the taker's coins and then their own back again, hours before
+any refund time. A taker who checks the hash, the amount, the time and the confirmations would find everything in order
+and lose everything. `tests/swap-listing.test.ts` plays that theft through, step by step. The contract on EVM networks
+refuses a lock without a recipient as well. What would change this is a chain that can restrict where a coin
+goes next (a covenant), which none of these four can.
+
+So the wallet does what can be done and calls it what it is. Set-aside coins show that the maker has them, in full, for
+this offer and no other. They do not show that the maker will stay. **Rule 1 stands unchanged:** a taker locks only after
+seeing a lock made for them, exactly as agreed, with enough confirmations.
+
+**The script.** `src/core/swap/setaside.ts`:
+
+```
+<offer hash> OP_DROP <maker key> OP_CHECKSIG
+```
+
+P2WSH on GlobalBoost, Bitcoin and Litecoin, P2SH on Dogecoin. The hash and the key are both in the offer. The coin holds
+the amount offered plus a reserve for the fee of the lock: three times the fee of the day, and never less than a floor.
+What the fee does not use comes back with the lock. Should fees climb past the reserve, the lock goes out with all of it,
+says that it may take a while, and still holds exactly what was agreed.
+
+**What keeps this safe for the maker:**
+
+- The hold covers two things, and the preview says so: setting the coins aside now, and locking them, as shown, for
+  whoever takes the offer. The wallet checks the answer as it always did (`termsMatchOffer`), asks the engine as it always
+  did (`nextStep`), and refuses to send a lock that is made from anything but the coin that was set aside. There is one
+  coin, so there can never be two locks.
+- It locks only for a taker whose key holds what they are to pay, and only when both chains answer. Otherwise anybody
+  could tie up every offer on the board for a day, at no cost, by answering with an empty wallet. Somebody who does hold
+  the coins can still take an offer and walk away. Then the lock comes back after 24 hours, as in any swap.
+- The record is written down before the transaction leaves. If the network drops it, the same one is sent again. If the
+  browser forgets everything, *Swap*, *Imported this burner, or cleared this browser?* finds the coins from the key and the
+  chains alone: the offer's secret is named after the coin that paid first.
+- What to do next with a waiting offer is one pure function as well, `nextOfferStep()` in `src/core/swap/listing.ts`.
+
+**The maker has to come back.** An answer is good for nine hours (the taker's twelve-hour window, less the three the
+engine needs). A maker whose wallet stays closed longer than that misses it. Nobody loses anything; the offer waits for
+the next one. A wallet with a PIN has to be unlocked as well.
+
+### For the board, and for anybody else who reads offers
+
+An offer is still the text of `encodeOffer`: `o` and base64url of a JSON with its keys in order. One with coins set aside
+has one more field:
+
+```json
+"setAside": { "txid": "<64 hex>", "vout": 0, "value": 25000001900 }
+```
+
+Nothing else changed, and the version is still 1. Older wallets and the board as it is today (ordpool-globalboost 1.3.0)
+keep the field and hand it on unread, and an answer must repeat it like the rest of the offer. The board needs no change
+for any of this to work. To show on the website that an offer's coins are there, it would:
+
+1. Build the script above from `hash` and `maker.give`, and its P2WSH (P2SH for `doge`) output script.
+2. Load transaction `setAside.txid` from the chain of `give`, and check that output `setAside.vout` has exactly that
+   script, at least `setAside.value`, and that this is at least the amount in `give`.
+3. Check that the output is unspent and in a block.
+
+Example. Hash `f9e8a93f118e6392ddd318b5fdd1e0dc8484f7c7b8f296483a08a24b9dbf500a` and key
+`0207c81dc2cd0ff38cc15e688ccca3d8b8766f4d2fb01cf5747ddd3b9a6ebd8b69` give the script `20f9e8…500a 75 210207c8…8b69 ac`, the
+output script `002097ba93b09f67675b0c811eb0e233c8aa96b972f8a919fe930d45487f84bbf819`, and on GlobalBoost the address
+`gb1qj7af8vylvan4krypr6cwyv7g42ttjuhc4yvlaycdg4y8lp9mlqvs809q7k`.
+
+Please say *set aside* or *funded* there, and not *locked*: a visitor who reads *locked* would think the maker can no
+longer take the coins back.
+
+**What the wallet does with the board** (`src/chain/board.ts`, `src/state/offers.ts`): it puts an offer up and keeps the
+manage code with it, reads the answers with that code while the offer is up, hands a taker's answer in, and takes the offer
+down once the lock is out or the coins are back. It uses only the offer's own text and never the summary next to it. When
+the board cannot be reached, is full, is switched off or refuses an offer, the reason is shown in words and kept with the
+offer, and one tap tries again. The coins are set aside either way, and the offer still works as a link.
+
 ### The lock on Bitcoin-style chains
 
 `src/core/swap/htlc-utxo.ts`. One output script:
@@ -285,6 +386,8 @@ in full, inscriptions are never spent as money, and there is no server of ours.
 | The two halves of a swap | | **Both locks carry the same hash**, so anyone can match them across the two chains. This is how hash-timelocks work. Swaps that leave no such link need adaptor signatures (section 10). |
 | A lock contract that lies | The code at the address is hashed and compared before any lock is trusted or made. | The contract has not had an outside review (section 9). |
 | An offer that was tampered with on the way | Fund safety does not depend on the offer being authentic: each side builds both locks itself from the terms and checks the other lock on chain. A changed address makes the swap fail and refund, not pay a thief. | Offers are not signed yet, so an offer does not prove which burner made it. |
+| The board | It is asked nothing until you open it, or have an offer of your own on it. Each visit starts with what it gets to see. | It sees your internet address, the offers you put up, and your answers. An offer on it is public, and the key in it shows the burner's addresses on the Bitcoin family. |
+| Coins set aside | Anybody can check them, from the offer and the chain. | They tie the offer to the coins that paid for them, in public and for good. |
 | Heat | Sends and swap steps on every network warm the burner, and so does a balance over the safe-to-leave line you set for any asset. | There is no price feed, so each asset has its own line rather than one total. |
 | Burning | The burn screen reads every network when it opens, says what the burner still holds, lists the networks it could not read, and asks for the burner's name every time: Monero can never be read, so no burner is ever known to be empty. | Sweeping the other networks is done by hand, one send each. |
 
@@ -305,8 +408,15 @@ in full, inscriptions are never spent as money, and there is no server of ours.
   coin unless somebody else sends the transaction for them.
 - **Nothing has been sent on a live network by this layer** (section 8), and **the lock contract is not deployed
   anywhere yet** (section 9).
-- **Offers travel as a link or a QR code** in this version, and the answer the same way. They can be pasted into a
+- **Offers travel as a link, a QR code or over the Ordpool board**, and the answer the same way. They can be pasted into a
   conversation with a person, which is sealed. Carrying them over the mesh and Nostr by themselves is next.
+- **Coins set aside are not a promise.** The maker can take them back until somebody's lock is made. The taker has locked
+  nothing by then, so what it costs them is the wait, and the wallet says so as soon as the coins have gone elsewhere.
+- **Setting coins aside costs one more transaction** for the maker, and one to bring them back when nobody takes the offer.
+- **A listed offer needs a maker who looks in** at least every nine hours, with the wallet unlocked. There is no server to
+  lock for somebody who is away.
+- **Only coins are set aside**, and only on GlobalBoost, Bitcoin, Litecoin and Dogecoin. Inscriptions, NFTs and EVM coins go
+  into a lock straight from the burner, as before.
 - **Monero and shielded Zcash cannot take part in a hash-timelock swap.** Neither has scripts. Monero needs a different
   protocol (adaptor signatures, with a Monero wallet in the browser); shielded Zcash would first have to move to a
   transparent address, which is public. Section 10.
@@ -322,7 +432,8 @@ in full, inscriptions are never spent as money, and there is no server of ours.
 
 ## 8. How it was tested, and what was not
 
-`npm test` runs 308 tests. 110 belong to the wallet underneath, 41 to the market and local mode, and 157 to this layer:
+`npm test` runs 397 tests. 110 belong to the wallet underneath, 41 to the market and local mode, 35 to creating
+inscriptions, and 211 to this layer:
 
 | File | What it proves |
 |---|---|
@@ -334,6 +445,8 @@ in full, inscriptions are never spent as money, and there is no server of ours.
 | `tests/adapters.test.ts` | Esplora, Blockbook and the watch readers against canned answers; the EVM adapter against the real EVM; the Bitcoin-style adapter reading a lock, its confirmations, its inscription and its secret. |
 | `tests/swap-wallet.test.ts` | The wallet's own state layer in demo mode: vault, derivation, signing, a swap from offer to collected. |
 | `tests/swap-live.test.ts` | The same with demo mode off, against stand-ins that have only the routes and habits of the real servers (`tests/helpers/servers.ts`): BSTY for LTC, BTC, DOGE and ETH, as maker and as taker, under a flood of small payments; refunds with the other chain silent; a dropped lock; a lost answer; a GlobalBoost inscription after fees rose two hundredfold; what the burn screen may call empty. |
+| `tests/swap-listing.test.ts` | Why a lock cannot be made before its taker is known, played through as a theft. Coins set aside on all four chains: into one taker's lock, back to the maker, to nobody else, and past their reserve. What an offer says about them, and every branch of the decision for an offer that waits. |
+| `tests/swap-board-live.test.ts` | Listing, being taken, locking by itself and the swap to its end, for BSTY, LTC, DOGE and BTC, with demo mode off and a stand-in for the board that has its rules. Empty wallets that answer, reloads, two tabs, silent chains, a board that fails in seven ways, a lost answer, a dropped transaction, offers that name somebody else's coin, coins that went to another taker, and coins this browser has forgotten. |
 | `tests/live-review.test.ts` | One test or more for each finding of the December 2026 review below. |
 
 **Independent second opinions.** A test that only compares code with itself proves little, so:
@@ -348,6 +461,13 @@ in full, inscriptions are never spent as money, and there is no server of ours.
   end, with no console errors.
 
 The reference-software and bitcore runs were done once while writing this. They are not part of `npm test`.
+
+**The board, January 2027.** The wallet was also run against the board's real code (ordpool-globalboost 1.3.0, its own
+routes and a PostgreSQL database), with chains in memory. Offers from all four chains with coins set aside were listed,
+answered, locked, swapped and taken down, and the board refused an answer that left the set-aside coin out. Then the
+production build did the same in Chrome, through the screens: one hold, a reload halfway, and a lock that went out from
+the home screen. **The live board was only read:** it answered in the shape the wallet expects, and was empty. Nothing was
+posted there, and nothing was set aside or locked on a live chain.
 
 **Token contracts.** All fifteen addresses in `src/core/assets.ts` pass their format check in the tests (EIP-55
 checksum, Tron Base58Check, a 32-byte Solana key). Live, all twelve EVM contracts answered with the expected symbol,
@@ -386,14 +506,24 @@ In this order:
 1. **Send one small payment** on each network that says "send", in and out.
 2. **Swap pocket amounts of BSTY, BTC, LTC and DOGE** for each other: both roles, one inscription, and one swap that is
    left to refund on purpose. These need no contract, and **they are open to anybody the moment this is published**.
-3. **Have the contract reviewed** by someone who did not write it. It is small on purpose.
-4. **Deploy it** on each EVM network, test networks first, from the Swap screen (*Set it up*) or with any tool from `contracts/BurnerHTLC.json`.
+3. **List one pocket-sized offer on the live board**, BSTY for LTC, between two burners on two devices:
+   1. Burner A holds a little BSTY and burner B a little LTC (and each a little more for fees).
+   2. A: *Swap*, *Make an offer*, small amounts, *Set aside and list*, hold. The page says *Set aside and listed*.
+   3. Look at `ordpool.globalboost.ai/swap`: the offer is there. On the explorer, the transaction under *Set aside* has an
+      output of the amount plus the reserve.
+   4. B: *Swap*, *Find one on the Ordpool board*, *I want BSTY*. The offer carries *Coins set aside*. Take it.
+   5. A, open on any screen, locks within a minute of the next GlobalBoost block. The offer leaves the board.
+   6. B: after three confirmations, *Review your lock*, hold. A collects after two Litecoin confirmations, and B right after.
+   7. Then once more for each of these: A takes the coins back untaken; B tries with an empty burner and is told why not; A
+      closes the wallet in step 5 and opens it an hour later.
+4. **Have the contract reviewed** by someone who did not write it. It is small on purpose.
+5. **Deploy it** on each EVM network, test networks first, from the Swap screen (*Set it up*) or with any tool from `contracts/BurnerHTLC.json`.
    It has no owner and no constructor arguments, so it does not matter who deploys it. Put the addresses into
    `SWAP_CONTRACTS` in `src/chain/endpoints.ts` so every user gets them; wallets check the code at each address anyway.
    A browser saves only the addresses its owner chose, so a changed default reaches everybody else with the next visit.
    Swaps already agreed keep the contract named in their terms.
-5. **Swap pocket amounts** there too, the same way as in step 2.
-6. **Run servers of your own** for the networks that matter to you. The defaults are free and shared, and promise nothing.
+6. **Swap pocket amounts** there too, the same way as in step 2.
+7. **Run servers of your own** for the networks that matter to you. The defaults are free and shared, and promise nothing.
 
 `npm run contracts` recompiles the contract and rewrites the artifact. A test fails when the two drift apart.
 

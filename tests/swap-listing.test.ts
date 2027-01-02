@@ -90,6 +90,9 @@ describe('coins set aside for an offer', () => {
     expect(setAsideAddress({ ...s, chain: 'bsty' })).toMatch(/^gb1q.{58}$/);
     expect(setAsideAddress({ ...s, chain: 'ltc' })).toMatch(/^ltc1q.{58}$/);
     expect(parseAddress(setAsideAddress({ ...s, chain: 'doge' }), 'doge')?.type).toBe('sh');
+    // The worked example in docs/UNIVERSAL.md, for anybody who checks offers from the outside. Its hash was also computed with Python's hashlib.
+    expect(hex.encode(setAsideOutputScript({ ...s, chain: 'bsty' }))).toBe('002097ba93b09f67675b0c811eb0e233c8aa96b972f8a919fe930d45487f84bbf819');
+    expect(setAsideAddress({ ...s, chain: 'bsty' })).toBe('gb1qj7af8vylvan4krypr6cwyv7g42ttjuhc4yvlaycdg4y8lp9mlqvs809q7k');
     // Another offer of the same maker, or another maker, is another address: one coin cannot stand behind two offers.
     expect(setAsideAddress({ ...s, hash: sha256(s.hash) })).not.toBe(setAsideAddress(s));
     expect(setAsideAddress({ ...s, owner: taker.pub })).not.toBe(setAsideAddress(s));
